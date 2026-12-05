@@ -1,6 +1,8 @@
 # build environments
 target
+scripts
 .DS_Store
+tests
 
 # misc
 *.lock

@@ -1,6 +1,18 @@
+// ------------------
+// 1. std
+// ------------------
 use std::path::PathBuf;
+
+// ------------------
+// 2. external crates
+// ------------------
+use seq_io::fastq::{Error as SeqIoError, ErrorPosition};
 use thiserror::Error;
-use seq_io::fastq::{ Error as SeqIoError, ErrorPosition };
+
+// ------------------
+// 3. inner crate
+// ------------------
+// (none)
 
 #[derive(Debug, Error)]
 pub enum FastqError {
@@ -18,23 +30,15 @@ pub enum FastqError {
 
     /// Invalid start byte (expected '@')
     #[error("Invalid start byte {found} at pos {pos:?}")]
-    InvalidStart {
-        found: u8,
-        pos: ErrorPosition,
-    },
+    InvalidStart { found: u8, pos: ErrorPosition },
 
     /// Invalid separator byte (expected '+')
     #[error("Invalid separator byte {found} at pos {pos:?}")]
-    InvalidSep {
-        found: u8,
-        pos: ErrorPosition,
-    },
+    InvalidSep { found: u8, pos: ErrorPosition },
 
     /// Truncated record found
     #[error("Unexpected end of file at pos {pos:?}")]
-    UnexpectedEnd {
-        pos: ErrorPosition,
-    },
+    UnexpectedEnd { pos: ErrorPosition },
 
     /// Buffer size limit reached
     #[error("Buffer size limit reached")]
@@ -47,40 +51,43 @@ pub enum FastqError {
 #[derive(Debug, Error)]
 pub enum AppError {
     /// IO operation error: {0}
-    #[error("IO operation error: {0}")]
+    #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
     /// FASTQ parsing error
     #[error("FASTQ error: {0}")]
     Fastq(#[from] FastqError),
 
-    /// BAM record operation error: {0}
-    #[error("BAM error: {0}")]
-    Bam(#[from] rust_htslib::errors::Error),
+    /// HTSlib/tabix/BAM operation error: {0}
+    #[error("HTSlib error: {0}")]
+    Htslib(#[from] rust_htslib::errors::Error),
 
-    /// Empty tile IDs list: {0:?}
-    #[error("Empty tile IDs list: {0:?}")]
-    EmptyTileIDsList(PathBuf),
+    /// Invalid input value/combination
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 
-    /// Invalid barcode pattern: {0}
-    #[error("Invalid barcode pattern: {0}")]
-    InvalidBarcodePattern(String),
+    /// Barcode extraction range exceeds the read length
+    #[error(
+        "barcode extraction region {start}-{end} exceeds sequence length {read_len} for read '{read_id}'"
+    )]
+    BarcodeRangeOutOfBounds {
+        start: usize,
+        end: usize,
+        read_len: usize,
+        read_id: String,
+    },
 
-    /// Thread channel communication failed
-    #[error("Thread channel communication failed")]
-    ChannelError,
+    /// Tile is not present in the barcode file
+    #[error("tile {tile_id} is not present in {path}")]
+    TileNotFound { tile_id: u64, path: PathBuf },
 
     /// Unsupported operating system
-    #[error("Unsupported operating system")]
+    #[error("unsupported operating system")]
     UnsupportedOS,
 
-    /// Docker image not found: {0}
-    #[error("Docker image not found: {0}")]
-    DockerImageNotFound(String),
-
-    /// System command not found: {0}
-    #[error("System command not found: {0}")]
-    CommandNotFound(String),
+    /// Required external command is missing
+    #[error("required command '{command}' was not found. {hint}")]
+    CommandNotFound { command: String, hint: String },
 
     /// Command execution failed: {0}
     #[error("Command execution failed: {0}")]
@@ -95,8 +102,9 @@ impl From<SeqIoError> for FastqError {
     fn from(err: SeqIoError) -> Self {
         match err {
             SeqIoError::Io(err) => FastqError::Io(err),
-            SeqIoError::UnequalLengths { seq, qual, pos } =>
-                FastqError::UnequalLengths { seq, qual, pos },
+            SeqIoError::UnequalLengths { seq, qual, pos } => {
+                FastqError::UnequalLengths { seq, qual, pos }
+            }
             SeqIoError::InvalidStart { found, pos } => FastqError::InvalidStart { found, pos },
             SeqIoError::InvalidSep { found, pos } => FastqError::InvalidSep { found, pos },
             SeqIoError::UnexpectedEnd { pos } => FastqError::UnexpectedEnd { pos },

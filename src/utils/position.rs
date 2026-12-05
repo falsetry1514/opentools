@@ -1,6 +1,18 @@
+// ------------------
+// 1. std
+// ------------------
 use std::ops::Range;
 use std::str::FromStr;
+
+// ------------------
+// 2. external crates
+// ------------------
 use thiserror::Error;
+
+// ------------------
+// 3. inner crate
+// ------------------
+// (none)
 
 #[derive(Debug, Error, PartialEq)]
 pub enum PositionError {
@@ -37,8 +49,17 @@ pub struct Position {
 
 impl Position {
     pub fn new(read_type: bool, read_number: bool, strand: bool, start: usize, end: usize) -> Self {
-        let len = end - start;
-        Self { read_type, read_number, strand, start, end, len }
+        // `Position::new` is also public; keep it panic-free even if a caller
+        // supplies an invalid range.  The CLI parser rejects end <= start.
+        let len = end.saturating_sub(start);
+        Self {
+            read_type,
+            read_number,
+            strand,
+            start,
+            end,
+            len,
+        }
     }
 
     #[inline]
@@ -110,7 +131,7 @@ impl Position {
     pub fn safe_slice<'a, T>(&self, data: &'a [T]) -> &'a [T] {
         let start = std::cmp::min(self.start, data.len());
         let end = std::cmp::min(self.end, data.len());
-        &data[start..end] // 自动处理越界
+        &data[start..end]
     }
 }
 
@@ -169,7 +190,7 @@ impl FromStr for Position {
             Ok(v) if v > 150 => {
                 return Err(PositionError::InvalidEnd);
             }
-            Ok(v) if v < start => {
+            Ok(v) if v <= start => {
                 return Err(PositionError::EndBeforeStart);
             }
             Ok(v) => v,
@@ -182,8 +203,12 @@ impl FromStr for Position {
 impl std::fmt::Display for Position {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let read_type = if self.is_index() { "index" } else { "read" };
-        let read_number = if self.is_read2() { b'2' } else { b'1' };
-        let strand = if self.strand { b'-' } else { b'+' };
-        write!(f, "{}{}:{}:{}-{}", read_type, read_number, strand, self.start, self.end)
+        let read_number = if self.is_second() { '2' } else { '1' };
+        let strand = if self.strand { '-' } else { '+' };
+        write!(
+            f,
+            "{}{}:{}:{}-{}",
+            read_type, read_number, strand, self.start, self.end
+        )
     }
 }

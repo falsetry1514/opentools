@@ -1,7 +1,23 @@
-pub mod fastq_iter;
-pub mod position;
-pub mod barcode_iter;
+// ------------------
+// 1. std
+// ------------------
+// (none)
+
+// ------------------
+// 2. external crates
+// ------------------
+// (none)
+
+// ------------------
+// 3. inner crate
+// ------------------
+// (none)
+
+pub mod cores;
 pub mod error;
-pub mod barcode_config;
+pub mod fastq_iter;
+pub mod paths;
+pub mod position;
+pub mod tabix_index;
 pub mod tile_ids;
-pub mod demux_iter;
+pub mod time;

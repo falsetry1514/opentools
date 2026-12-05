@@ -1,13 +1,19 @@
-use std::io::{ self, BufWriter, Read };
+// ------------------
+// 1. std
+// ------------------
 use std::fs::File;
+use std::io::{self, BufWriter, Read};
 
-use seq_io::fastq::{ OwnedRecord, Record, Reader as FastqReader };
+// ------------------
+// 2. external crates
+// ------------------
+use seq_io::fastq::{OwnedRecord, Reader as FastqReader, Record};
 
-use crate::utils::{
-    barcode_iter::BarcodesIter,
-    error::AppError,
-    position::Position
-};
+// ------------------
+// 3. inner crate
+// ------------------
+use crate::barcode::iter::BarcodesIter;
+use crate::utils::{error::AppError, position::Position};
 
 pub struct DemuxIter<'a> {
     r1: FastqReader<Box<dyn Read>>,
@@ -17,7 +23,11 @@ pub struct DemuxIter<'a> {
 
 impl<'a> DemuxIter<'a> {
     #[inline]
-    pub fn new(r1: FastqReader<Box<dyn Read>>, r2: FastqReader<Box<dyn Read>>, i2: BarcodesIter<'a, Box<dyn Read>>) -> Self {
+    pub fn new(
+        r1: FastqReader<Box<dyn Read>>,
+        r2: FastqReader<Box<dyn Read>>,
+        i2: BarcodesIter<'a, Box<dyn Read>>,
+    ) -> Self {
         Self { r1, r2, i2 }
     }
 
@@ -27,7 +37,8 @@ impl<'a> DemuxIter<'a> {
     }
 
     pub fn for_each<F>(&mut self, mut f: F) -> Result<(), AppError>
-        where F: FnMut(DemuxRead) -> Result<(), AppError>
+    where
+        F: FnMut(DemuxRead) -> Result<(), AppError>,
     {
         loop {
             let r1 = match self.r1.records().next() {
@@ -113,11 +124,7 @@ pub struct DemuxRead {
 impl DemuxRead {
     #[inline]
     pub fn new(r1: OwnedRecord, r2: OwnedRecord, bc: String) -> Self {
-        Self {
-            r1,
-            r2,
-            bc,
-        }
+        Self { r1, r2, bc }
     }
 
     #[inline]
@@ -160,7 +167,7 @@ impl DemuxRead {
     }
 
     pub fn write_r2<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
-        self.write_with_bc(&self.r1, writer)
+        self.write_with_bc(&self.r2, writer)
     }
 
     pub fn write_i2<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
