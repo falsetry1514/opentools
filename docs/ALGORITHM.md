@@ -1,9 +1,32 @@
-# Barcode 校正原理
+# Barcode matching and spatial coordinates
 
-opentools 将等长的白名单 barcode 建成索引。查询时，索引先缩小候选范围，再逐个比较候选的完整序列。建好的索引可复用于同一白名单的多批查询。
+## Tile matching
 
-- **匹配。** 任一侧为 `N` 的位置视为通配，既不计错配，也不计支持。不同的具体碱基计一个错配，相同的具体碱基计一个支持。默认允许至多一次碱基替换。使用 `--dist 0` 时只接受零错配。
-- **评分。** 优先选择错配数最少的候选。错配数相同时，优先选择支持度最高的候选。
-- **歧义。** 最佳评分并列时，默认优先选择含 `N` 更少的白名单 barcode，再按字典序决定。使用 `--ambiguous unique --mark-ambiguous` 可将并列标为 `A`。无合格候选和全 `N` 查询标为 `X`。
+Sample segments are oriented and concatenated in preset order. A tile scores
+one hit per distinct matching chip barcode divided by the total number of
+records in the tile. N on either side acts as a wildcard. Correction presets
+do not change tile matching. A full scan can be requested with `--full`.
 
-命中时返回白名单中的原始 barcode，可用于回查空间坐标。同一条白名单序列可能对应多个坐标。
+## Correction
+
+Use a fixed length of 2–32 bases for the correction index. Duplicate whitelist
+sequences collapse to a single entry. Optional counts do not change scoring.
+The default algorithm permits one substitution. Exact mode allows zero errors.
+Edit mode also considers a single shift at a fixed read width, with terminal
+padding or truncation. It requires a concrete index and excludes shifted
+matches for queries containing N.
+
+With automatic N detection, a whitelist containing N selects an N-aware
+index. Query N then defaults to a wildcard. Otherwise it defaults to a
+mismatch. An all-N query is rejected. For substitution scoring, candidates
+with fewer mismatches win, followed by more concrete matching positions.
+The ambiguity policy selects a preferred concrete candidate or requires
+a unique best match. See the correction section of the library TOML preset.
+
+## Coordinates
+
+Each spot appears once, including spots with repeated barcodes.
+The reference groups by CRC32(barcode) modulo 128, then sorts by barcode
+and unsigned spot ID. The grouping map in the footer skips empty buckets.
+The low 22 bits of spot_id are raw Y, the next 22 are raw X and the upper
+20 are the numeric tile ID. Retain chip_id for cross-chip joins.

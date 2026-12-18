@@ -11,7 +11,14 @@
 // ------------------
 // 3. inner crate
 // ------------------
-// (none)
+use crate::utils::error::AppError;
+
+pub(crate) fn worker_pool(cores: usize) -> Result<rayon::ThreadPool, AppError> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(cores)
+        .build()
+        .map_err(|e| AppError::CommandError(format!("failed to build thread pool: {e}")))
+}
 
 /// Resolve the worker count used by all subcommands.
 ///
@@ -29,6 +36,19 @@ pub fn resolve_cores(requested: Option<usize>) -> usize {
 
 #[cfg(test)]
 mod tests {
+    // ------------------
+    // 1. std
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 2. external crates
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 3. inner crate
+    // ------------------
     use super::*;
 
     #[test]

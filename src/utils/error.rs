@@ -119,3 +119,10 @@ impl From<SeqIoError> for AppError {
         AppError::Fastq(FastqError::from(err))
     }
 }
+
+pub(crate) type ResultBox<T> = Result<T, Box<dyn std::error::Error>>;
+impl AppError {
+    pub(crate) fn command(error: impl std::fmt::Display) -> Self {
+        Self::CommandError(error.to_string())
+    }
+}

@@ -8,98 +8,52 @@ use std::path::PathBuf;
 // ------------------
 // 2. external crates
 // ------------------
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 
 // ------------------
 // 3. inner crate
 // ------------------
-use crate::barcode::config::BarcodeMode;
-use crate::barcode::correct::{AmbiguousPolicy, DEFAULT_PREFIX_LEN};
-use crate::utils::position::Position;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutMode {
-    /// `query<TAB>match<TAB>edit`, compatible with `cb_correct.py query`.
-    Table,
-    /// One corrected barcode per line (only matched barcodes).
-    Match,
-}
 
 #[derive(Parser, Debug)]
 #[command(name = "correctbarcode")]
-#[command(about = "Correct barcodes against a whitelist or prebuilt index (N-aware, substitution distance <= 1)", long_about = None)]
+#[command(about = "Correct barcodes using a prebuilt index with a correction preset", long_about = None)]
 #[command(next_line_help = true)]
-#[command(group(
-    clap::ArgGroup::new("source")
-        .required(true)
-        .args(["whitelist", "index"])
-))]
 pub struct CorrectBarcodeArgs {
-    /// Whitelist: one barcode per line, optionally followed by a count column
-    #[arg(short = 'w', long, conflicts_with = "index")]
-    pub(crate) whitelist: Option<String>,
+    /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
+    /// See "opentools preset show openst32bc" for the layout.
+    #[arg(long, value_name = "NAME_OR_FILE")]
+    pub preset: Option<String>,
+    /// Existing OTBC10v6 file from build-index or build-reference.
+    /// Barcode length and layout are stored in the index.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) index: PathBuf,
 
-    /// Prebuilt `OTBC10v2` index from `barcode-index build`
-    #[arg(long, conflicts_with = "whitelist")]
-    pub(crate) index: Option<PathBuf>,
+    /// Query text: the first whitespace-delimited field of each nonempty query line is the
+    /// barcode. Default: standard input (-).
+    #[arg(short = 'i', long)]
+    pub(crate) input: Option<String>,
 
-    /// Barcode parsing mode; determines the expected whitelist length. Ignored with `--index`.
-    #[arg(short, long, value_enum, default_value_t = BarcodeMode::Openst28bc)]
-    pub(crate) mode: BarcodeMode,
+    /// New TSV file or stdout (-). One row per parsed query in input order.
+    /// Files are removed on processing errors. Stdout may contain earlier batches on failure.
+    /// Columns: barcode, match (* if rejected), edit (=, S/I/D<position>><base>, A for ambiguous, X for no match).
+    #[arg(short = 'o', long)]
+    pub(crate) output: Option<String>,
 
-    /// Custom barcode position (only effective when mode=custom; ignored with `--index`)
-    #[arg(
-        long,
-        required_if_eq("mode", "custom"),
-        value_parser = clap::value_parser!(Position),
-        value_name = "BARCODE_POS"
-    )]
-    pub(crate) barcode_pos: Option<Position>,
-
-    /// Positions used as base-5 prefix bucket key when building from
-    /// `--whitelist` (default 10, max 12). Ignored with `--index`.
-    #[arg(long, default_value_t = DEFAULT_PREFIX_LEN)]
-    pub(crate) prefix_len: usize,
-
-    /// Query barcodes: first field of every line (`-` for stdin)
-    #[arg(short = 'i', long, default_value = "-")]
-    pub(crate) input: String,
-
-    /// Output path (`-` for stdout)
-    #[arg(short = 'o', long, default_value = "-")]
-    pub(crate) output: String,
-
-    /// Output format
-    #[arg(long, value_enum, default_value_t = OutMode::Table)]
-    pub(crate) out_mode: OutMode,
-
-    /// Maximum number of substitutions: 0 = exact only, 1 = one substitution.
-    /// Indels are not corrected.
-    #[arg(long, default_value_t = 1)]
-    pub(crate) dist: u8,
-
-    /// How to resolve multiple equally good candidates
-    #[arg(long, value_enum, default_value_t = AmbiguousPolicy::PreferConcrete)]
-    pub(crate) ambiguous: AmbiguousPolicy,
-
-    /// Do not write the `barcode<TAB>match<TAB>edit` header
+    /// Suppress the column names in table output.
     #[arg(long)]
     pub(crate) no_header: bool,
 
-    /// Write per-edit statistics to this path
+    /// Optional new TSV file for counts grouped by edit label, with columns edit and n.
     #[arg(long)]
     pub(crate) stats_out: Option<String>,
 
-    /// Write `A` instead of `X` for ambiguous matches (the default keeps the
-    /// historical `cb_correct.py` convention of dropping them as no-match)
-    #[arg(long)]
-    pub(crate) mark_ambiguous: bool,
-
-    /// Number of worker threads
+    /// Worker count. Defaults to available parallelism minus two (at least one); explicit
+    /// requests are clamped to that range.
     #[arg(short = '@', long)]
     pub(crate) cores: Option<usize>,
 
-    /// Suppress the summary on stderr
+    /// Suppress timing and correction summaries on stderr; query output and requested
+    /// statistics are still written.
     #[arg(long)]
     pub(crate) quiet: bool,
 }

@@ -13,26 +13,66 @@ use seq_io::fastq::{Reader, Record};
 // ------------------
 // 3. inner crate
 // ------------------
-use crate::utils::{error::AppError, position::Position};
+use crate::chip::header::Header;
+use crate::utils::position::complement;
+use crate::utils::{error::AppError, fastq_iter::FastqRecords, position::Position};
 
-/// Complement a single base. Unknown/IUPAC/lowercase characters become `N`.
-pub(crate) fn complement(b: &u8) -> u8 {
-    match b {
-        b'A' | b'a' => b'T',
-        b'T' | b't' => b'A',
-        b'G' | b'g' => b'C',
-        b'C' | b'c' => b'G',
-        _ => b'N',
-    }
+/// Valid until the next read. Sample FASTQs do not need a spatial header.
+pub struct ReadView<'a> {
+    record: seq_io::fastq::RefRecord<'a>,
+    pos: Position,
 }
+impl<'a> ReadView<'a> {
+    pub fn id(&self) -> Result<&str, AppError> {
+        self.record
+            .id()
+            .map_err(|e| AppError::InvalidInput(format!("invalid FASTQ id: {e}")))
+    }
 
-pub(crate) fn parse_id(id: &str) -> Result<(&str, &str, &str, &str), AppError> {
-    let mut parts = id.splitn(7, ':');
-    match (parts.nth(3), parts.next(), parts.next(), parts.next()) {
-        (Some(lane), Some(tile), Some(x), Some(y)) => Ok((lane, tile, x, y)),
-        _ => Err(AppError::InvalidInput(format!(
-            "invalid FASTQ id (expected lane:tile:x:y colon fields): {id}"
-        ))),
+    pub fn sequence(&self) -> &[u8] {
+        self.record.seq()
+    }
+
+    pub fn quality(&self) -> &[u8] {
+        self.record.qual()
+    }
+
+    pub fn barcode<'b>(
+        &self,
+        width: &mut usize,
+        out: &'b mut [u8; 64],
+    ) -> Result<&'b [u8], AppError> {
+        self.pos
+            .barcode(self.record.seq(), width, out)
+            .map_err(|e| {
+                AppError::InvalidInput(format!(
+                    "{e} at {}",
+                    String::from_utf8_lossy(self.record.head())
+                ))
+            })
+    }
+
+    fn spatial(&self) -> Result<BarcodeRecord<'_>, AppError> {
+        let id = self.id()?;
+        let header = Header::parse(id)?;
+        let read_len = self.record.seq().len().min(self.record.qual().len());
+        let range =
+            self.pos
+                .read_range(read_len)
+                .ok_or_else(|| AppError::BarcodeRangeOutOfBounds {
+                    start: self.pos.start(),
+                    end: self.pos.end().unwrap_or(self.record.seq().len()),
+                    read_len,
+                    read_id: id.to_owned(),
+                })?;
+        Ok(BarcodeRecord::new(
+            &self.record.seq()[range],
+            header.lane,
+            header.tile,
+            header.x,
+            header.y,
+            self.pos.is_revcomp(),
+        ))
     }
 }
 
@@ -70,45 +110,39 @@ impl<'a, R: Read> BarcodesIter<'a, R> {
         &mut self.inner
     }
 
-    fn for_each_barcode<F>(inner: &mut Reader<R>, pos: &Position, mut f: F) -> Result<(), AppError>
+    pub fn next_read(&mut self) -> Result<Option<ReadView<'_>>, AppError> {
+        let Some(rec) = self.inner.next_record()? else {
+            return Ok(None);
+        };
+        Ok(Some(ReadView {
+            record: rec,
+            pos: *self.pos,
+        }))
+    }
+
+    fn for_each_barcode<F>(&mut self, mut f: F) -> Result<(), AppError>
     where
         F: FnMut(BarcodeRecord) -> Result<(), AppError>,
     {
-        while let Some(rec) = inner.next() {
-            let rec = rec?;
-            let id = rec
-                .id()
-                .map_err(|e| AppError::InvalidInput(format!("invalid UTF-8 in FASTQ id: {e}")))?;
-            let (lane, tile, x_pos, y_pos) = parse_id(id)?;
-
-            if rec.seq().len() < pos.end() || rec.qual().len() < pos.end() {
-                return Err(AppError::BarcodeRangeOutOfBounds {
-                    start: pos.start(),
-                    end: pos.end(),
-                    read_len: rec.seq().len().min(rec.qual().len()),
-                    read_id: id.to_string(),
-                });
-            }
-
-            let seq = pos.safe_slice(rec.seq());
-            f(BarcodeRecord::new(
-                seq,
-                lane,
-                tile,
-                x_pos,
-                y_pos,
-                pos.is_revcomp(),
-            ))?;
+        while let Some(read) = self.next_read()? {
+            f(read.spatial()?)?;
         }
         Ok(())
     }
 
     /// Extract every barcode.
-    pub fn extract_chip_barcodes<W: Write>(mut self, mut writer: W) -> Result<u64, AppError> {
+    pub fn extract_chip_barcodes<W: Write>(
+        mut self,
+        mut writer: W,
+        width: usize,
+    ) -> Result<u64, AppError> {
         let mut total_count: u64 = 0;
         let mut buffer = Vec::with_capacity(1000);
 
-        Self::for_each_barcode(&mut self.inner, self.pos, |br| {
+        self.for_each_barcode(|br| {
+            if br.seq.len() != width {
+                return Err(AppError::InvalidInput("Mixed chip barcode widths".into()));
+            }
             total_count += 1;
             buffer.push(format!(
                 "{}{}\t{}\t{}\t{}",
@@ -138,28 +172,28 @@ impl<'a, R: Read> BarcodesIter<'a, R> {
         Ok(total_count)
     }
 
-    pub fn extract_sample_barcodes(mut self, capacity: usize) -> Result<HashSet<String>, AppError> {
-        let mut barcode_set = HashSet::new();
-        let mut unique_barcode_num = 0;
+    pub fn extract_sample_barcodes(self, capacity: usize) -> Result<HashSet<String>, AppError> {
+        self.sample_keys(capacity).map(|(keys, _)| keys)
+    }
 
-        Self::for_each_barcode(&mut self.inner, self.pos, |br| {
-            if barcode_set.insert(br.process_sequence().into_owned()) {
-                unique_barcode_num += 1;
-                if capacity != 0 && unique_barcode_num >= capacity {
-                    return Err(AppError::EarlyStop);
-                }
+    pub(crate) fn sample_keys(
+        mut self,
+        limit: usize,
+    ) -> Result<(HashSet<String>, usize), AppError> {
+        let mut width = 0;
+        let mut keys = HashSet::new();
+        let mut buf = [0; 64];
+        while let Some(read) = self.next_read()? {
+            let barcode = read.barcode(&mut width, &mut buf)?;
+            let key = std::str::from_utf8(barcode).expect("validated nucleotide alphabet");
+            if !keys.contains(key) {
+                keys.insert(key.to_owned());
             }
-            Ok(())
-        })
-        .or_else(|e| {
-            if matches!(e, AppError::EarlyStop) {
-                Ok(())
-            } else {
-                Err(e)
+            if keys.len() == limit {
+                break;
             }
-        })?;
-
-        Ok(barcode_set)
+        }
+        Ok((keys, width))
     }
 }
 
@@ -167,50 +201,9 @@ impl<'a, R: Read> Iterator for BarcodesIter<'a, R> {
     type Item = Result<String, AppError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let rec = match self.inner.next() {
-            Some(Ok(rec)) => rec,
-            Some(Err(e)) => {
-                return Some(Err(e.into()));
-            }
-            None => {
-                return None;
-            }
-        };
-
-        let id = match rec.id() {
-            Ok(id) => id,
-            Err(e) => {
-                return Some(Err(AppError::InvalidInput(format!(
-                    "invalid UTF-8 in FASTQ id: {e}"
-                ))));
-            }
-        };
-        let (lane, tile, x_pos, y_pos) = match parse_id(id) {
-            Ok(v) => v,
-            Err(e) => {
-                return Some(Err(e));
-            }
-        };
-        if rec.seq().len() < self.pos.end() || rec.qual().len() < self.pos.end() {
-            return Some(Err(AppError::BarcodeRangeOutOfBounds {
-                start: self.pos.start(),
-                end: self.pos.end(),
-                read_len: rec.seq().len().min(rec.qual().len()),
-                read_id: id.to_string(),
-            }));
-        }
-        let seq = self.pos.safe_slice(rec.seq());
-
-        Some(Ok(BarcodeRecord::new(
-            seq,
-            lane,
-            tile,
-            x_pos,
-            y_pos,
-            self.pos.is_revcomp(),
-        )
-        .process_sequence()
-        .into_owned()))
+        self.next_read()
+            .transpose()
+            .map(|view| Ok(view?.spatial()?.process_sequence().into_owned()))
     }
 }
 
@@ -280,9 +273,20 @@ impl<'a> BarcodeRecord<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use seq_io::fastq::Reader;
+    // ------------------
+    // 1. std
+    // ------------------
     use std::io::Cursor;
+
+    // ------------------
+    // 2. external crates
+    // ------------------
+    use seq_io::fastq::Reader;
+
+    // ------------------
+    // 3. inner crate
+    // ------------------
+    use super::*;
 
     fn test_fastq() -> String {
         // Valid, N-containing, low-quality, and duplicate-position reads.
@@ -296,11 +300,13 @@ mod tests {
     }
 
     fn run() -> (u64, String) {
-        let pos = Position::new(true, false, false, 0, 8);
+        let pos = Position::new(true, false, false, 0, Some(8));
         let reader = Reader::new(Cursor::new(test_fastq().into_bytes()));
         let iter = BarcodesIter::new(reader, &pos);
         let mut out = Vec::new();
-        let count = iter.extract_chip_barcodes(&mut out).unwrap();
+        let count = iter
+            .extract_chip_barcodes(&mut out, pos.fixed_length().unwrap())
+            .unwrap();
         (count, String::from_utf8(out).unwrap())
     }
 
@@ -317,11 +323,29 @@ mod tests {
     fn short_read_is_an_error() {
         let id = "@A00199:1715:AH2WCGDSXG:3:1101:1000:2000 1:N:0:ACGT";
         let fastq = format!("{id}\nACGT\n+\nIIII\n");
-        let pos = Position::new(true, false, false, 0, 8);
+        let pos = Position::new(true, false, false, 0, Some(8));
         let reader = Reader::new(Cursor::new(fastq.into_bytes()));
         let err = BarcodesIter::new(reader, &pos)
-            .extract_chip_barcodes(Vec::new())
+            .extract_chip_barcodes(Vec::new(), pos.fixed_length().unwrap())
             .unwrap_err();
         assert!(err.to_string().contains("exceeds sequence length"));
+    }
+
+    #[test]
+    fn sample_view_orients_qualities_and_checks_dynamic_width() {
+        let data = b"@sample\nTacgN\n+\n12345\n@next\nTACG\n+\n1234\n";
+        let pos: Position = "read1:-:1-end".parse().unwrap();
+        let mut iter = BarcodesIter::new(Reader::new(Cursor::new(data)), &pos);
+        let mut width = 0;
+        let mut buf = [0; 64];
+        let read = iter.next_read().unwrap().unwrap();
+        assert_eq!(read.barcode(&mut width, &mut buf).unwrap(), b"NCGT");
+        let (mut bases, mut quals) = (Vec::new(), Vec::new());
+        pos.append_read(read.sequence(), read.quality(), &mut bases, &mut quals)
+            .unwrap();
+        assert_eq!(bases, b"NCGT");
+        assert_eq!(quals, b"5432");
+        let next = iter.next_read().unwrap().unwrap();
+        assert!(next.barcode(&mut width, &mut buf).is_err());
     }
 }

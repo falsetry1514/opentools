@@ -1,0 +1,52 @@
+// ------------------
+// 1. std
+// ------------------
+use std::path::PathBuf;
+
+// ------------------
+// 2. external crates
+// ------------------
+use clap::Args;
+
+// ------------------
+// 3. inner crate
+// ------------------
+// (none)
+
+#[derive(Debug, Args)]
+#[command(next_line_help = true)]
+pub struct BuildReferenceArgs {
+    /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
+    /// See "opentools preset show openst32bc" for the layout.
+    #[arg(long, conflicts_with = "no_index", value_name = "NAME_OR_FILE")]
+    pub preset: Option<String>,
+    /// Chip directory or indexed barcodes.txt.gz produced by build-chip. Requires chip.json beside the table.
+    #[arg(short = 'I', long)]
+    pub reference: PathBuf,
+    /// JSON saved by tilesmatch -o for this chip.
+    #[arg(
+        long,
+        requires = "candidate_id",
+        required_unless_present = "tile_list",
+        conflicts_with = "tile_list"
+    )]
+    pub matches: Option<PathBuf>,
+    /// One-based candidate number in the supplied result.
+    #[arg(long, requires = "matches")]
+    pub candidate_id: Option<u64>,
+    /// Select numeric tile IDs or GeneMind or Custom labels directly instead of a saved candidate.
+    #[arg(long, num_args=1.., value_delimiter=' ')]
+    pub tile_list: Vec<String>,
+    /// Force a dense index with this prefix width per half. Omit for automatic layout selection.
+    #[arg(long, conflicts_with = "no_index")]
+    pub prefix_len: Option<usize>,
+    /// Print the embedded Parquet metadata as JSON.
+    #[arg(long)]
+    pub json: bool,
+    /// New sample reference directory.
+    #[arg(short, long)]
+    pub output: PathBuf,
+    /// Skip barcode.index. Required for barcodes longer than 32 bases.
+    #[arg(long)]
+    pub no_index: bool,
+}

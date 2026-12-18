@@ -1,12 +1,4 @@
-//! N-aware barcode correction.
-//!
-//! The public facade is [`BarcodeIndex`].  The implementation is split into:
-//!
-//! * `packed` - three-bitplane barcode representation;
-//! * `index` - prefix-bucket index, scoring and tie handling;
-//! * `format` - `OTBC10v2` save/load;
-//! * `reader` - whitelist/query text readers used by the CLI.
-
+//! N-aware barcode correction. BarcodeIndex remains available at its public path.
 // ------------------
 // 1. std
 // ------------------
@@ -20,11 +12,15 @@
 // ------------------
 // 3. inner crate
 // ------------------
-pub use index::{AmbiguousPolicy, BarcodeIndex, Correction, DEFAULT_PREFIX_LEN, EditKind};
+pub use crate::index::barcode::{BarcodeIndex, DEFAULT_PREFIX_LEN};
+pub(crate) use batch::CorrectionBatch;
+pub use corrector::{
+    Algorithm, AmbiguousPolicy, Correction, Corrector, EditKind, QueryN, Rules, WhitelistN,
+};
+pub(crate) use reader::read_collection;
 pub use reader::{MAX_BARCODE_LEN, QuerySet, Whitelist, read_queries, read_whitelist};
 
-mod format;
-mod index;
-mod packed;
+mod batch;
+mod candidate;
+mod corrector;
 mod reader;
-

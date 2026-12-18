@@ -11,8 +11,7 @@ use clap::{Parser, ValueEnum};
 // ------------------
 // 3. inner crate
 // ------------------
-use crate::barcode::config::BarcodeMode;
-use crate::utils::{position::Position, tile_ids::is_valid_tile_id};
+// (none)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ReportMode {
@@ -32,63 +31,62 @@ pub enum ReportMode {
 #[command(about = "Find connected tile blocks matching a sample (auto bottom/top face)", long_about = None)]
 #[command(next_line_help = true)]
 pub struct TilesMatchArgs {
-    /// Generally Read1 fastq file
-    #[arg(short = 'R', long, required = true)]
-    pub(crate) read: PathBuf,
+    /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
+    /// See "opentools preset show openst32bc" for the layout.
+    #[arg(long, value_name = "NAME_OR_FILE")]
+    pub preset: Option<String>,
+    #[command(flatten)]
+    pub fastq: super::fastq::FastqArgs,
 
-    /// The path to the barcode file
-    #[arg(short = 'I', long, required = true)]
-    pub(crate) barcode_file: PathBuf,
-
-    /// Tile id list to query (space separated).  Defaults to every contig in the
-    /// barcode file.
-    #[arg(long, value_delimiter = ' ', num_args = 1.., value_parser = is_valid_tile_id)]
-    pub(crate) tile_list: Option<Vec<u64>>,
-
-    /// Disable the coarse grid pre-scan and search every tile
+    /// Write all tile scores and candidates to a new JSON file.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Print the complete result as JSON.
     #[arg(long)]
+    pub json: bool,
+
+    /// Chip directory or barcodes.txt.gz with chip.json. Uses tiles.index when
+    /// present. Otherwise scans all eligible tiles via Tabix, on every platform.
+    #[arg(short = 'I', long, required = true)]
+    pub(crate) reference: PathBuf,
+
+    /// Search only these tile labels or numeric IDs, separated by spaces.
+    /// GeneMind accepts R001C045 R001C046 or 1045 1046 (row * 1000 + col).
+    /// For a single tile, set --min-block-tiles 1 to allow a one-tile candidate.
+    /// All requested tiles must exist. Omit to consider the indexed tiles.
+    #[arg(long, value_delimiter = ' ', num_args = 1..)]
+    pub(crate) tile_list: Option<Vec<String>>,
+
+    /// Scan all tiles through Tabix, bypassing tiles.index. Conflicts with --tile-list.
+    #[arg(long, conflicts_with = "tile_list")]
     pub(crate) full: bool,
 
-    /// Number of unique sample barcodes used to query; 0 for unlimited.
-    /// Sampling stops at the first N unique barcodes of the FASTQ (no full-file
-    /// scan), which is the intended speed/accuracy trade-off.
-    #[arg(short, long, default_value_t = 10_000)]
-    pub(crate) num_barcode: usize,
+    /// Stop sampling after this many distinct library barcodes (default 10000). Set 0 to read
+    /// all barcodes.
+    #[arg(short, long)]
+    pub(crate) num_barcode: Option<usize>,
 
-    /// Per-tile match-ratio threshold (matched / barcodes on that tile).
-    /// The default is 1e-5 for 10k sampled barcodes; this is the
-    /// ratio used when the empirical threshold was estimated.
-    #[arg(short = 'M', long, default_value_t = 0.00001)]
-    pub(crate) threshold: f32,
+    /// Minimum matched / total barcode ratio on one tile. Default 0.00001, calibrated for
+    /// 10000 sampled barcodes.
+    #[arg(short = 'M', long)]
+    pub(crate) threshold: Option<f64>,
 
-    /// Minimum number of tiles in a reported candidate block
-    #[arg(long, default_value_t = 4)]
-    pub(crate) min_block_tiles: usize,
+    /// Minimum number of adjoining passing tiles in a reported block (default 4).
+    #[arg(long)]
+    pub(crate) min_block_tiles: Option<usize>,
 
-    /// Report style: minimal candidate summary, or full per-candidate per-tile details
-    #[arg(long, value_enum, default_value_t = ReportMode::Minimal)]
-    pub(crate) report: ReportMode,
+    /// Output detail for each candidate: minimal (default) lists block statistics and tiles;
+    /// full adds per-tile counts and ratios.
+    #[arg(long, value_enum, conflicts_with_all=["json","quiet"])]
+    pub(crate) report: Option<ReportMode>,
 
-    /// The cores used for matching
+    /// Worker count. Defaults to available parallelism minus two (at least one); explicit
+    /// requests are clamped to that range.
     #[arg(short = '@', long)]
     pub(crate) cores: Option<usize>,
 
-    /// Output only candidate 1's tile ids (space separated)
-    #[arg(short, long)]
+    /// Write only the highest-ranked block’s space-separated tile IDs to stdout. With no
+    /// block, stdout is empty.
+    #[arg(short, long, conflicts_with = "json")]
     pub(crate) quiet: bool,
-
-    /// Barcode/UMI parsing mode
-    #[arg(short, long, value_enum, default_value_t = BarcodeMode::Openst28bc)]
-    pub(crate) mode: BarcodeMode,
-
-    /// Custom barcode position (only effective when mode=custom)
-    ///
-    /// Format: "read{1/2}:{+/-}:start-end"
-    #[arg(
-        long,
-        required_if_eq("mode", "custom"),
-        value_parser = clap::value_parser!(Position),
-        value_name = "BARCODE_POS"
-    )]
-    pub(crate) barcode_pos: Option<Position>,
 }

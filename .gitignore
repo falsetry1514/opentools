@@ -1,11 +1,6 @@
-# build environments
-target
-scripts
+/target/
+/scripts/
 .DS_Store
-tests
-
-# misc
-*.lock
-
-# test
-template.sh
+/tests/*
+!/tests/*.rs
+/template.sh

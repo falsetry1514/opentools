@@ -1,9 +1,6 @@
-//! N-aware barcode membership for tile discovery.
-
 // ------------------
 // 1. std
 // ------------------
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 // ------------------
@@ -14,189 +11,123 @@ use std::collections::HashSet;
 // ------------------
 // 3. inner crate
 // ------------------
+use super::codec::{Masked, digit};
 use crate::utils::error::AppError;
 
-/// Maximum number of `N` bases expanded into `4^k` variants.  Above this the
-/// matcher compares the original barcodes position by position instead of
-/// risking an exponential blow-up on heavily damaged or all-`N` barcodes.
-const MAX_EXPAND_N: usize = 4;
-
-/// Membership test for the sampled barcodes with `N` treated as a wildcard.
-///
-/// The common path expands every `N` in the sample barcodes into the four
-/// possible bases and stores the concrete variants in a `HashSet`.  A chip
-/// barcode with `N` is expanded the same way and any variant hit counts as a
-/// match.  This also handles `N` on both sides: their expansions intersect when
-/// the concrete positions agree.
-pub(crate) struct NMatcher {
-    l: usize,
-    samples: Vec<Vec<u8>>,
-    expanded: HashSet<Vec<u8>>,
-    wild_samples: Vec<usize>,
+// A concrete window can exclude incompatible samples, never a sample
+// with N inside the window. Verify the complete masked barcode on every hit.
+struct Window {
+    start: usize,
+    len: usize,
+    buckets: Vec<Vec<usize>>,
+    ambiguous: Vec<usize>,
+}
+impl Window {
+    fn key(&self, seq: &[u8]) -> Option<usize> {
+        let mut key = 0;
+        for &b in &seq[self.start..self.start + self.len] {
+            let code = digit(b);
+            if code == 4 {
+                return None;
+            }
+            key = (key << 2) | usize::from(code);
+        }
+        Some(key)
+    }
+    fn new(start: usize, len: usize) -> Self {
+        Self {
+            start,
+            len,
+            buckets: vec![Vec::new(); 1 << (2 * len)],
+            ambiguous: Vec::new(),
+        }
+    }
 }
 
+pub struct NMatcher {
+    width: usize,
+    samples: Vec<Masked>,
+    windows: Vec<Window>,
+}
 impl NMatcher {
     pub(crate) fn from_barcodes(barcodes: &HashSet<String>) -> Result<Self, AppError> {
-        if barcodes.is_empty() {
-            return Err(AppError::InvalidInput(
-                "sample barcode set is empty".to_string(),
-            ));
-        }
-
-        let mut samples: Vec<Vec<u8>> = barcodes
+        let width = barcodes
             .iter()
-            .map(|barcode| normalize_barcode(barcode.as_bytes()))
-            .collect();
-        samples.sort_unstable();
-        samples.dedup();
-
-        let l = samples[0].len();
-        if l == 0 {
-            return Err(AppError::InvalidInput(
-                "sample barcodes have zero length".to_string(),
-            ));
+            .next()
+            .ok_or_else(|| AppError::InvalidInput("sample barcode set is empty".into()))?
+            .len();
+        if !(1..=64).contains(&width) {
+            return Err(AppError::InvalidInput("invalid barcode width".into()));
         }
-        if samples.iter().any(|sample| sample.len() != l) {
-            return Err(AppError::InvalidInput(
-                "sample barcodes have mixed lengths; tilesmatch needs a fixed barcode length"
-                    .to_string(),
-            ));
+        let len = width.min(8);
+        let mut windows = vec![Window::new(0, len)];
+        if width > len {
+            windows.push(Window::new(width - len, len));
         }
-
-        let mut expanded = HashSet::with_capacity(samples.len());
-        let mut wild_samples = Vec::new();
-        let mut positions = [0; MAX_EXPAND_N];
-
-        for (idx, sample) in samples.iter().enumerate() {
-            let Some(n_positions) = expandable_n_positions(sample, &mut positions) else {
-                wild_samples.push(idx);
-                continue;
-            };
-
-            any_variant(sample, n_positions, &mut |variant| {
-                expanded.insert(variant.to_vec());
-                false
-            });
+        if width >= 3 * len {
+            windows.push(Window::new((width - len) / 2, len));
         }
-
-        Ok(Self {
-            l,
-            samples,
-            expanded,
-            wild_samples,
-        })
-    }
-
-    pub(crate) fn contains(&self, barcode: &str) -> bool {
-        let bytes = barcode.as_bytes();
-        if bytes.len() != self.l {
-            return false;
-        }
-
-        let query: Cow<'_, [u8]> = if bytes.iter().all(|&base| is_canonical(base)) {
-            Cow::Borrowed(bytes)
-        } else {
-            Cow::Owned(normalize_barcode(bytes))
-        };
-        let query = query.as_ref();
-
-        let mut positions = [0; MAX_EXPAND_N];
-        let Some(n_positions) = expandable_n_positions(query, &mut positions) else {
-            return self
-                .samples
-                .iter()
-                .any(|sample| wildcard_equal(sample, query));
-        };
-
-        if n_positions.len() == query.len() {
-            return true;
-        }
-
-        any_variant(query, n_positions, &mut |variant| {
-            self.expanded.contains(variant)
-        }) || self
-            .wild_samples
-            .iter()
-            .any(|&idx| wildcard_equal(&self.samples[idx], query))
-    }
-}
-
-fn expandable_n_positions<'a>(
-    seq: &[u8],
-    positions: &'a mut [usize; MAX_EXPAND_N],
-) -> Option<&'a [usize]> {
-    let mut count = 0;
-    for (pos, &base) in seq.iter().enumerate() {
-        if base == b'N' {
-            *positions.get_mut(count)? = pos;
-            count += 1;
-        }
-    }
-    Some(&positions[..count])
-}
-
-/// Normalize one base for matching.  Lowercase is accepted; any character
-/// other than A/C/G/T/N becomes `N` (unknown), matching `complement`'s policy.
-fn normalize_base(base: u8) -> u8 {
-    match base {
-        b'A' | b'a' => b'A',
-        b'C' | b'c' => b'C',
-        b'G' | b'g' => b'G',
-        b'T' | b't' => b'T',
-        _ => b'N',
-    }
-}
-
-#[inline]
-fn is_canonical(base: u8) -> bool {
-    matches!(base, b'A' | b'C' | b'G' | b'T' | b'N')
-}
-
-fn normalize_barcode(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().map(|&base| normalize_base(base)).collect()
-}
-
-/// Call `f` for every concrete expansion of `seq`; stop early when `f` returns
-/// `true`.  Returns `true` when stopped early.
-fn any_variant<F>(seq: &[u8], n_positions: &[usize], f: &mut F) -> bool
-where
-    F: FnMut(&[u8]) -> bool,
-{
-    fn recurse<F>(buf: &mut [u8], positions: &[usize], f: &mut F) -> bool
-    where
-        F: FnMut(&[u8]) -> bool,
-    {
-        let Some((&pos, rest)) = positions.split_first() else {
-            return f(buf);
-        };
-
-        for &base in b"ACGT" {
-            buf[pos] = base;
-            if recurse(buf, rest, f) {
-                return true;
+        let mut samples = Vec::with_capacity(barcodes.len());
+        for (i, s) in barcodes.iter().enumerate() {
+            if s.len() != width {
+                return Err(AppError::InvalidInput(
+                    "sample barcodes have mixed lengths; tilesmatch needs a fixed barcode length"
+                        .into(),
+                ));
+            }
+            samples.push(Masked::pack(s.as_bytes()));
+            for w in &mut windows {
+                match w.key(s.as_bytes()) {
+                    Some(k) => w.buckets[k].push(i),
+                    None => w.ambiguous.push(i),
+                }
             }
         }
-
-        false
+        windows.sort_by_key(|w| w.ambiguous.len());
+        Ok(Self {
+            width,
+            samples,
+            windows,
+        })
     }
-
-    if n_positions.is_empty() {
-        return f(seq);
+    pub(crate) fn contains(&self, barcode: &str) -> bool {
+        let seq = barcode.as_bytes();
+        if seq.len() != self.width {
+            return false;
+        }
+        for w in &self.windows {
+            if let Some(k) = w.key(seq) {
+                let bucket = &w.buckets[k];
+                if bucket.is_empty() && w.ambiguous.is_empty() {
+                    return false;
+                }
+                let q = Masked::pack(seq);
+                return bucket
+                    .iter()
+                    .chain(&w.ambiguous)
+                    .any(|&i| self.samples[i].matches(q));
+            }
+        }
+        // A query with no concrete window cannot be filtered by one.
+        let q = Masked::pack(seq);
+        self.samples.iter().any(|s| s.matches(q))
     }
-
-    let mut buf = seq.to_vec();
-    recurse(&mut buf, n_positions, f)
 }
-
-fn wildcard_equal(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(&x, &y)| x == b'N' || y == b'N' || x == y)
-}
-
 #[cfg(test)]
 mod tests {
+    // ------------------
+    // 1. std
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 2. external crates
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 3. inner crate
+    // ------------------
     use super::*;
 
     fn nmatcher(seqs: &[&str]) -> NMatcher {
@@ -302,5 +233,34 @@ mod tests {
             .map(|seq| (*seq).to_string())
             .collect();
         assert!(NMatcher::from_barcodes(&mixed).is_err());
+    }
+
+    #[test]
+    fn matches_independent_oracle() {
+        let mut state = 7357u64;
+        for width in [1, 2, 7, 8, 9, 16, 28, 32, 33, 63, 64] {
+            let mut draw = || {
+                (0..width)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        b"ACGTN"[(state >> 32) as usize % 5] as char
+                    })
+                    .collect::<String>()
+            };
+            let samples = (0..80).map(|_| draw()).collect::<HashSet<_>>();
+            let m = NMatcher::from_barcodes(&samples).unwrap();
+            for _ in 0..1000 {
+                let q = draw();
+                let expected = samples.iter().any(|s| {
+                    s.bytes()
+                        .zip(q.bytes())
+                        .all(|(a, b)| a == b || a == b'N' || b == b'N')
+                });
+                assert_eq!(m.contains(&q), expected, "{q}");
+            }
+            for s in samples {
+                assert!(m.contains(&s));
+            }
+        }
     }
 }

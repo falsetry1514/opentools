@@ -1,0 +1,6 @@
+name = "illumina-s4"
+description = "Illumina NovaSeq S4"
+
+[chip]
+type = "illumina-s4"
+scale_factor = 26.5

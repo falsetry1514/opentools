@@ -43,36 +43,21 @@ pub fn is_valid_tile_id(value: &str) -> Result<u64, String> {
     }
 }
 
-/// Accept `3_2604` or `32604` and normalise to the `lane_tile` form used by
-/// RunInfo.xml and the per-tile FASTQ directories.
-pub(crate) fn normalize_tile_id(value: &str) -> Result<String, String> {
-    let value = value.trim();
-    let (lane, tile) = match value.split_once('_') {
-        Some(pair) => pair,
-        None if value.len() == 5 && value.bytes().all(|b| b.is_ascii_digit()) => value.split_at(1),
-        None => {
-            return Err(format!(
-                "invalid tile id '{value}', expected e.g. 3_2604 or 32604"
-            ));
-        }
-    };
-
-    if !matches!(lane, "1" | "2" | "3" | "4") {
-        return Err(format!(
-            "invalid lane '{lane}' in tile id '{value}' (expected 1-4)"
-        ));
-    }
-    if tile.len() != 4 || !tile.chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("invalid tile number '{tile}' in tile id '{value}'"));
-    }
-
-    let numeric = format!("{lane}{tile}");
-    is_valid_tile_id(&numeric)?;
-    Ok(format!("{lane}_{tile}"))
-}
-
 #[cfg(test)]
 mod tests {
+    // ------------------
+    // 1. std
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 2. external crates
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 3. inner crate
+    // ------------------
     use super::*;
 
     #[test]

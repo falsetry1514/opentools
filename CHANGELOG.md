@@ -1,3 +1,33 @@
+# opentools 1.0.0-rc.1
+
+Release candidate for the standalone Rust CLI. This release changes commands and file formats from 0.2.0. Keep existing references until the new outputs have been validated.
+
+## Upgrading from 0.2.0
+
+| Previous workflow | Replacement |
+| --- | --- |
+| `touchbarcode` | Run `build-chip --chip-preset illumina-s4 -1 chip.fq.gz -o chip` or select `genemind` or a custom chip TOML. Pass an S4 BCL run explicitly with `--bcl RUN_DIR`. FASTQ directories and background FastQC are no longer supported. |
+| `tilesmatch` | Use `tilesmatch -I chip -1 sample.fq.gz -o matches.json`. Review ranked candidates before selecting a one-based ID. |
+| `makewhitelist` | Use `build-reference -I chip --matches matches.json --candidate-id 1 -o reference` or supply `--tile-list`. |
+| `barcode-index build` | Use `build-index -w whitelist.txt -o barcode.index`. |
+| `correctbarcode` | Provide an existing index with `--index`. Put correction options in the library preset. |
+
+Rebuild old chip tables from source. Keep the v4 `chip.json`, headerless four-column `barcodes.txt.gz` and Tabix index together. Raw XY pairs must be unique per tile. Rebuild pre-v6 correction indexes with `build-index` or `build-reference`. Update scripts that depend on the old command names, output columns, or Rust modules.
+
+## New workflows
+
+- Manage chip and library presets separately with `preset`. The default library is `openst32bc`. Select `openst28bc` explicitly for 28 bp. Combine oriented segments in preset order across synchronized R1, R2, I1 and I2 files.
+- Optionally run `build-tile-index` to accelerate tile matching. Without the index, matching scans eligible tiles. Use `--full` to bypass the index. Matching treats N on either side as a wildcard.
+- Export six Parquet columns with `build-reference` and one correction index entry per distinct barcode. The footer records applied tile offsets, calibration, grouping and counts. Spot IDs encode the numeric tile and raw XY. Use `--no-index` for barcodes longer than 32 bp.
+- Use `demux` to correct and tag FASTQ reads, extract UMIs, filter reads and write statistics.
+- Choose exact, one-substitution or fixed-width one-edit correction. By default query N counts as a mismatch on concrete indexes and acts as a wildcard on N-aware indexes. Edit mode requires a concrete index. Queries containing N cannot use shifts.
+
+## Installation and validation
+
+Install with `cargo install opentools --version "=1.0.0-rc.1" --locked`. See README.md for examples. The package includes built-in presets and S4 offsets. The crate does not include Python bindings.
+
+This candidate has been tested with chip subsets. Full production runs and GeneMind matching against real sample libraries remain to be validated.
+
 # opentools 0.2.0
 
 Changes since opentools 0.1.2-beta (commit `27bff52`).

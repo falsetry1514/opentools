@@ -1,0 +1,38 @@
+// ------------------
+// 1. std
+// ------------------
+use std::path::PathBuf;
+
+// ------------------
+// 2. external crates
+// ------------------
+use clap::Parser;
+
+// ------------------
+// 3. inner crate
+// ------------------
+// (none)
+
+/// Build a barcode correction index from a whitelist.
+#[derive(Parser, Debug)]
+#[command(next_line_help = true)]
+pub struct BuildIndexArgs {
+    /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
+    /// See "opentools preset show openst32bc" for the layout.
+    #[arg(long, value_name = "NAME_OR_FILE")]
+    pub preset: Option<String>,
+    /// Text or gzip whitelist, or - for stdin. The first field is a barcode (A/C/G/T/N).
+    /// All rows must have the same length (2-32 bp). Duplicate barcodes are merged.
+    /// Optional counts do not affect correction. Blank lines, # comments and barcode or cell_bc headers are skipped.
+    #[arg(short = 'w', long, value_name = "FILE")]
+    pub whitelist: String,
+
+    /// New index file, e.g. barcode.index, for correctbarcode or demux.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: PathBuf,
+
+    /// Force a dense index with this prefix width per half. Omit for automatic layout selection.
+    /// Must be 1-12 and at most half the barcode length.
+    #[arg(long)]
+    pub prefix_len: Option<usize>,
+}

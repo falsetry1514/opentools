@@ -1,0 +1,12 @@
+name = "openst32bc"
+description = "OpenST 32 bp"
+
+[chip]
+barcode = "read1:-:0-32"
+
+[sample]
+barcode = ["read1:+:0-32"]
+
+[correction]
+algorithm = "substitution"
+whitelist_n = "auto"

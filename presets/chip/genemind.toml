@@ -1,0 +1,6 @@
+name = "genemind"
+description = "GeneMind"
+
+[chip]
+type = "genemind"
+scale_factor = 3.7

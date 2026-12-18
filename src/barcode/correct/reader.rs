@@ -1,43 +1,22 @@
-//! Whitelist and query barcode readers used by `correctbarcode`.
-//!
-//! The indexed correction itself wants 32 bp uppercase `A/T/C/G/N` barcodes;
-//! these readers keep the historical CLI compatibility: gzip or plain text,
-//! `#`/header lines, an optional count column in the whitelist, and
-//! padding/truncation of query rows to the whitelist length.
-
+//! Plain or gzip barcode tables. Query widths must match the loaded index.
 // ------------------
 // 1. std
 // ------------------
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::BufRead;
 
 // ------------------
 // 2. external crates
 // ------------------
-use flate2::bufread::MultiGzDecoder;
+// (none)
 
 // ------------------
 // 3. inner crate
 // ------------------
+use crate::barcode::collection::BarcodeCollection;
+use crate::io::compression::open_text;
 use crate::utils::error::AppError;
 
-pub const MAX_BARCODE_LEN: usize = 32;
-
-/// Open a plain-text or gzip-compressed input.  `-` means stdin.
-pub fn open_text(path: &str) -> Result<Box<dyn BufRead>, AppError> {
-    if path == "-" {
-        return Ok(Box::new(BufReader::new(io::stdin())));
-    }
-
-    let file = File::open(path)?;
-    let buf = BufReader::with_capacity(1 << 20, file);
-
-    if path.ends_with(".gz") || path.ends_with(".bgz") || path.ends_with(".bgzf") {
-        Ok(Box::new(BufReader::new(MultiGzDecoder::new(buf))))
-    } else {
-        Ok(Box::new(buf))
-    }
-}
+pub use crate::barcode::packed::MAX_BARCODE_LEN;
 
 /// A whitelist stored as one flat ASCII buffer plus optional occurrence counts.
 #[derive(Debug, Clone)]
@@ -105,7 +84,7 @@ impl Whitelist {
 fn parse_barcode_line(
     line: &str,
     l: Option<usize>,
-) -> Result<Option<(Vec<u8>, u32, usize)>, AppError> {
+) -> Result<Option<([u8; MAX_BARCODE_LEN], Option<&str>, usize)>, AppError> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(None);
@@ -138,9 +117,9 @@ fn parse_barcode_line(
         )));
     }
 
-    let mut seq = Vec::with_capacity(len);
-    for &b in raw.as_bytes().iter().take(len) {
-        seq.push(match b {
+    let mut seq = [0; MAX_BARCODE_LEN];
+    for (dst, b) in seq.iter_mut().zip(raw.bytes()) {
+        *dst = match b {
             b'A' | b'a' => b'A',
             b'C' | b'c' => b'C',
             b'G' | b'g' => b'G',
@@ -152,25 +131,17 @@ fn parse_barcode_line(
                     b as char
                 )));
             }
-        });
+        };
     }
 
-    let count = fields
-        .next()
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(1)
-        .max(1);
-
-    Ok(Some((seq, count, len)))
+    Ok(Some((seq, fields.next(), len)))
 }
 
-/// Read a whitelist.  The first field is the barcode; an optional second field
-/// is treated as an occurrence count.  Duplicate barcodes are merged and the
-/// result is sorted lexicographically.
-pub fn read_whitelist(path: &str) -> Result<Whitelist, AppError> {
+fn visit_whitelist(
+    path: &str,
+    mut visit: impl FnMut(&[u8], Option<&str>) -> Result<(), AppError>,
+) -> Result<usize, AppError> {
     let mut reader = open_text(path)?;
-    let mut data: Vec<u8> = Vec::new();
-    let mut counts: Vec<u32> = Vec::new();
     let mut l: Option<usize> = None;
     let mut line = String::new();
     let mut line_no = 0usize;
@@ -194,12 +165,38 @@ pub fn read_whitelist(path: &str) -> Result<Whitelist, AppError> {
             l = Some(len);
         }
 
-        data.extend_from_slice(&seq);
-        counts.push(count);
+        visit(&seq[..len], count)?;
     }
 
     let l = l.ok_or_else(|| AppError::CommandError("whitelist is empty".to_string()))?;
 
+    Ok(l)
+}
+
+/// The CLI needs only sequence identity. Counts remain available to Rust callers.
+pub(crate) fn read_collection(path: &str) -> Result<BarcodeCollection, AppError> {
+    let mut collection = BarcodeCollection::default();
+    visit_whitelist(path, |seq, _| collection.push(seq))?;
+    collection.sort_and_dedup();
+    Ok(collection)
+}
+
+/// Read a whitelist.  The first field is the barcode; an optional second field
+/// is treated as an occurrence count.  Duplicate barcodes are merged and the
+/// result is sorted lexicographically.
+pub fn read_whitelist(path: &str) -> Result<Whitelist, AppError> {
+    let mut data = Vec::new();
+    let mut counts = Vec::new();
+    let l = visit_whitelist(path, |seq, count| {
+        data.extend_from_slice(seq);
+        counts.push(
+            count
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(1)
+                .max(1),
+        );
+        Ok(())
+    })?;
     let n = counts.len();
     if n > (u32::MAX as usize) {
         return Err(AppError::CommandError(
@@ -272,36 +269,73 @@ impl QuerySet {
     }
 }
 
-/// Read query barcodes.  The first field of every non-header/non-empty line is
-/// used; longer barcodes are truncated to `l` and shorter ones padded with `N`.
-pub fn read_queries(path: &str, l: usize) -> Result<QuerySet, AppError> {
-    let mut reader = open_text(path)?;
-    let mut data: Vec<u8> = Vec::new();
-    let mut line = String::new();
-    let mut line_no = 0usize;
-
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
+/// Physical line numbers include skipped rows and continue across batches.
+pub(super) struct QueryReader {
+    input: Box<dyn BufRead>,
+    line: String,
+    line_no: usize,
+    batch: QuerySet,
+}
+impl QueryReader {
+    pub(super) fn open(path: &str, l: usize) -> Result<Self, AppError> {
+        if !(1..=MAX_BARCODE_LEN).contains(&l) {
+            return Err(AppError::InvalidInput(format!("invalid query width {l}")));
         }
-        line_no += 1;
-
-        let parsed = parse_barcode_line(&line, Some(l))
-            .map_err(|e| AppError::CommandError(format!("query line {line_no}: {e}")))?;
-
-        if let Some((seq, _count, _len)) = parsed {
-            data.extend_from_slice(&seq);
-        }
+        Ok(Self {
+            input: open_text(path)?,
+            line: String::new(),
+            line_no: 0,
+            batch: QuerySet {
+                l,
+                data: Vec::new(),
+                n: 0,
+            },
+        })
     }
 
-    let n = data.len() / l;
-    Ok(QuerySet { l, data, n })
+    pub(super) fn read_batch(&mut self, limit: usize) -> Result<&QuerySet, AppError> {
+        let batch = &mut self.batch;
+        batch.data.clear();
+        batch.n = 0;
+        while batch.n < limit {
+            self.line.clear();
+            if self.input.read_line(&mut self.line)? == 0 {
+                break;
+            }
+            self.line_no += 1;
+            let parsed = parse_barcode_line(&self.line, Some(batch.l))
+                .map_err(|e| AppError::CommandError(format!("query line {}: {e}", self.line_no)))?;
+            if let Some((seq, _, len)) = parsed {
+                batch.data.extend_from_slice(&seq[..len]);
+                batch.n += 1;
+            }
+        }
+        Ok(batch)
+    }
+}
+
+/// Collect all rows for callers explicitly requesting an in-memory query set.
+pub fn read_queries(path: &str, l: usize) -> Result<QuerySet, AppError> {
+    let mut reader = QueryReader::open(path, l)?;
+    reader.read_batch(usize::MAX)?;
+    Ok(reader.batch)
 }
 
 #[cfg(test)]
 mod tests {
+    // ------------------
+    // 1. std
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 2. external crates
+    // ------------------
+    // (none)
+
+    // ------------------
+    // 3. inner crate
+    // ------------------
     use super::*;
 
     #[test]
@@ -312,15 +346,31 @@ mod tests {
 
     #[test]
     fn comment_and_header_lines_are_skipped() {
-        assert!(
-            parse_barcode_line("#comment\n", None)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            parse_barcode_line("barcode\t1\n", None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(parse_barcode_line("#comment\n", None).unwrap().is_none());
+        assert!(parse_barcode_line("barcode\t1\n", None).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+
+    #[test]
+    fn cli_deduplicates_and_public_reader_preserves_saturated_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("counts");
+        std::fs::write(
+            &file,
+            "barcode count\nact 4294967295\nACT 2\nANT 0\nACN foo\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        let counted = read_whitelist(path).unwrap();
+        assert_eq!(counted.counts, [1, u32::MAX, 1]);
+        let rows = read_collection(path).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(&row.to_ascii()[..3], counted.seq(i));
+        }
     }
 }
