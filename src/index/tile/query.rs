@@ -248,7 +248,7 @@ pub(crate) fn lookup(
         })?;
         batch.flush()
     })?;
-    bar.finish();
+    bar.finish_and_clear();
     if timing_enabled() {
         eprintln!(
             "index lookup: {bins} spans, {} reads, {} payload bytes",

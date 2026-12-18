@@ -1,7 +1,7 @@
 // ------------------
 // 1. std
 // ------------------
-use std::{fs, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf};
 
 // ------------------
 // 2. external crates
@@ -13,6 +13,7 @@ use std::{fs, path::PathBuf};
 // ------------------
 use crate::{
     argparse::PresetAction,
+    io::output::Outputs,
     preset::{
         document::Document,
         invalid,
@@ -25,24 +26,47 @@ type Result<T> = std::result::Result<T, AppError>;
 mod create;
 mod editor;
 
-fn install(doc: Document) -> Result<InitPreset> {
+fn install(doc: Document, force: bool, input: Option<PathBuf>) -> Result<InitPreset> {
     let name = doc
         .name
         .ok_or_else(|| invalid("installation requires a name"))?;
-    if lookup(&name)?.is_some() {
-        return Err(invalid(format!("preset already exists: {name}")));
+    let path = match lookup(&name)? {
+        Some(_) if !force => {
+            return Err(invalid(if input.is_some() {
+                format!("preset already exists: {name} (use --force to replace)")
+            } else {
+                format!("preset already exists: {name}")
+            }));
+        }
+        Some(path) => {
+            let root = directory()?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("invalid preset path"))?;
+            let same_kind = if parent == root {
+                // Flat installations have no type directory.
+                Document::parse(fs::read_to_string(&path)?, None)?.kind == doc.kind
+            } else {
+                parent == root.join(doc.kind)
+            };
+            if !same_kind {
+                return Err(invalid("cannot change preset type during import"));
+            }
+            path
+        }
+        None => directory()?.join(doc.kind).join(format!("{name}.toml")),
+    };
+    let mut files = Outputs::new(force);
+    if let Some(file) = input {
+        files.protect(file);
     }
-    Ok(InitPreset::Write(
-        directory()?.join(doc.kind).join(format!("{name}.toml")),
-        doc.text,
-    ))
+    Ok(InitPreset::Write(files, vec![(path, doc.text)]))
 }
 
 pub(super) enum InitPreset {
     List,
     Show(String),
-    Write(PathBuf, String),
-    ExportAll(PathBuf),
+    Write(Outputs, Vec<(PathBuf, String)>),
     Remove(PathBuf),
     Edit(PathBuf, String),
 }
@@ -54,20 +78,37 @@ impl PresetAction {
             Self::Show { preset } => {
                 InitPreset::Show(Document::parse(source(&preset)?, None)?.text)
             }
-            Self::Add(a) => return install(create::create(a)?),
-            Self::Import { file } => {
-                return install(Document::parse(fs::read_to_string(&file)?, file.parent())?);
+            Self::Add(a) => return install(create::create(a)?, false, None),
+            Self::Import { file, force } => {
+                return install(
+                    Document::parse(fs::read_to_string(&file)?, file.parent())?,
+                    force,
+                    Some(file),
+                );
             }
             Self::Remove { name } => InitPreset::Remove(installed(&name)?),
             Self::Edit { name } => InitPreset::Edit(installed(&name)?, name),
             Self::Export {
-                name: Some(name),
+                name,
                 output,
+                force,
                 ..
-            } => InitPreset::Write(output, Document::load(&name)?.text),
-            Self::Export {
-                name: None, output, ..
-            } => InitPreset::ExportAll(output),
+            } => {
+                let mut files = Outputs::new(force);
+                let mut items = Vec::new();
+                if let Some(key) = name {
+                    crate::preset::registry::protect_preset(&mut files, Some(&key))?;
+                    items.push((output, Document::load(&key)?.text));
+                } else {
+                    for (name, d, builtin) in catalog()? {
+                        if !builtin {
+                            files.protect(installed(&name)?);
+                        }
+                        items.push((output.join(d.kind).join(format!("{name}.toml")), d.text));
+                    }
+                }
+                InitPreset::Write(files, items)
+            }
         })
     }
 }
@@ -88,16 +129,16 @@ impl InitPreset {
                 }
             }
             Self::Show(text) => print!("{text}"),
-            Self::Write(path, text) => write(&path, &text)?,
+            Self::Write(mut files, items) => {
+                for (path, text) in items {
+                    let mut file = files.create_file(&path)?;
+                    file.write_all(text.as_bytes())?;
+                    file.sync_all()?;
+                }
+                files.commit()?;
+            }
             Self::Remove(path) => fs::remove_file(path)?,
             Self::Edit(path, name) => editor::edit(&path, &name)?,
-            Self::ExportAll(dir) => {
-                let items = catalog()?;
-                fs::create_dir(&dir)?;
-                for (name, d, _) in items {
-                    write(&dir.join(d.kind).join(format!("{name}.toml")), &d.text)?
-                }
-            }
         }
         Ok(())
     }

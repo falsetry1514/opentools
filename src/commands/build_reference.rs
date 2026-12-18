@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use crate::{
     argparse::build_reference::BuildReferenceArgs,
     chip::table::ChipTable,
+    io::output::Outputs,
+    preset::registry::protect_preset,
     reference::Reference,
     utils::error::{AppError, ResultBox},
 };
@@ -21,6 +23,7 @@ use crate::{
 pub struct InitBuildReferenceArgs {
     reference: Reference,
     output: PathBuf,
+    files: Outputs,
     json: bool,
 }
 impl BuildReferenceArgs {
@@ -30,10 +33,13 @@ impl BuildReferenceArgs {
     }
 
     fn prepare(self) -> ResultBox<InitBuildReferenceArgs> {
-        if self.output.try_exists()? || self.output.is_symlink() {
-            return Err("output already exists".into());
-        }
         let table = ChipTable::open_for_export(&self.reference)?;
+        let mut files = Outputs::new(self.force);
+        files.protect_inputs(table.input_paths());
+        if let Some(path) = &self.matches {
+            files.protect(path);
+        }
+        protect_preset(&mut files, self.preset.as_deref())?;
         let reference = Reference::prepare(
             table,
             self.matches.as_deref(),
@@ -46,6 +52,7 @@ impl BuildReferenceArgs {
         Ok(InitBuildReferenceArgs {
             reference,
             output: self.output,
+            files,
             json: self.json,
         })
     }
@@ -53,7 +60,10 @@ impl BuildReferenceArgs {
 impl InitBuildReferenceArgs {
     pub fn run(self) -> Result<(), AppError> {
         let output = self.output;
-        let meta = self.reference.publish(&output).map_err(AppError::command)?;
+        let meta = self
+            .reference
+            .publish(&output, self.files)
+            .map_err(AppError::command)?;
         if self.json {
             println!("{}", meta);
             return Ok(());

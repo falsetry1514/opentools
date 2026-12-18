@@ -1,3 +1,31 @@
+## CLI compatibility
+
+Within 1.x, scripts can rely on the documented command names, option meanings,
+preset keys and machine-readable outputs. Additional optional flags and fields
+may appear. Use long names and read JSON or TSV for automation. Progress,
+terminal maps, help wording and diagnostics can change. Check exit status.
+Use `opentools --version` and retain the command and presets for each run.
+Pin explicit sampling and correction settings when comparing results.
+
+Update scripts that use pre-1.0 aliases. The following options were removed.
+
+| Command | Removed | Replacement |
+| --- | --- | --- |
+| `demux` | --r1, --r2 | --read1, --read2 |
+| demux | --out1, --out2 | --output, --paired-output |
+| demux | --index | --barcode-index |
+| demux | -j | --cores |
+| build-chip | --tiles | --tile-list |
+| tilesmatch | --barcode-file | --reference |
+| build-chip, tilesmatch | --threads | --cores |
+
+The index input for correctbarcode remains --index.
+
+The rc.2 defaults correspond to `tilesmatch -n 10000 --threshold 0.00001`
+when at least 10,000 distinct usable barcodes are available. For fewer, use
+`-n 0 --threshold 0.00001` to process all available barcodes with that cutoff.
+The 1.0.0 default cutoff for `-n 0` alone is 0.1.
+
 ## Input and preset rules
 
 - `--chip-preset` is mandatory on `build-chip`. It accepts a built-in chip, a saved name or a path. Later commands read the v4 manifest. There is no chip autodetection.
@@ -5,6 +33,22 @@
 - Use `-1`, `-2`, `--index1` and `--index2` for named FASTQ sources. Supply files, one per source. For S4, `build-chip --bcl RUN_DIR` replaces all FASTQ inputs and supports R1 only. Build and search reject unused or missing sources. Demux always requires R1. The short option `-I` means chip reference on spatial commands and index-read 2 on demux. Prefer long options in scripts.
 - Positions use `source:strand:start-end` with zero-based, end-exclusive offsets in the original read. The literal end in `read2:+:9-end` resolves per record. Minus reverses quality order and reverse-complements bases. Orient each fragment first, then concatenate in TOML order. Match read IDs and record counts across inputs. Sampling verifies the consumed prefix only.
 - Per-user names live under `~/.config/opentools/presets/{chip,library}` by default. Built-ins are read-only. Use a new name with `--from` to derive a preset. Explicit repeated segments replace the inherited list. Use paths to pin configurations in a reproducible run.
+
+### Output paths
+
+Result commands create missing parent directories and accept existing directories.
+Add `--force` to replace regular output files, including a `tilesmatch` report.
+Input files, duplicate destinations and symbolic links at file targets are rejected.
+Files are staged before publication. On a reported failure the writer attempts to
+restore previous files. Multiple paths are committed sequentially. Avoid concurrent
+writers, wait for command completion and allow room for old and new files.
+Standard output cannot be rolled back.
+
+- `build-chip --force` removes the old `tiles.index` on success. Rebuild it with `build-tile-index` if needed.
+- Replacing an S4 chip with another platform removes the old S4 statistics file.
+- `build-reference --no-index --force` removes the old `barcode.index` when replacing existing coordinates.
+- `preset export --all --force` replaces the exported TOML set and preserves unrelated files.
+- `preset import FILE --force` updates a user preset of the same name and type. Built-ins are read-only.
 
 ### Selecting a reference region
 

@@ -3,9 +3,14 @@
 ## Tile matching
 
 Sample segments are oriented and concatenated in preset order. Skip all-N
-barcodes before collecting distinct samples (default 10,000, `-n 0` for all).
-A passing tile must have at least one hit and a ratio at or above
-`--threshold` (default 0.00001). A tile scores
+barcodes before collecting distinct samples. All chips require 100,000 distinct
+usable barcodes by default. A positive `-n N` requires exactly N distinct
+barcodes and sets the cutoff to N / 1,000,000,000. If the input ends early,
+the search fails before scoring. With `-n 0`, use all distinct usable barcodes
+and a cutoff of 0.1. Empty and all-N inputs fail. An explicit `--threshold`
+overrides the cutoff without changing the sample requirement. Above one billion, an explicit cutoff is required.
+A passing tile must have at least one hit and a ratio at or above the cutoff.
+A tile scores
 one hit per distinct matching chip barcode divided by the total number of
 records in the tile. N on either side acts as a wildcard. Correction presets
 do not change tile matching. A full scan can be requested with `--full`.

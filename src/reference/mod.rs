@@ -22,7 +22,7 @@ use crate::{
         table::{ChipTable, Region},
     },
     index::barcode::IndexPlan,
-    io::staging::Staging,
+    io::{output::Outputs, staging::Staging},
     utils::error::ResultBox,
 };
 
@@ -34,6 +34,9 @@ use coordinates::Counts;
 mod parquet;
 mod partition;
 mod selection;
+
+const COORDINATES: &str = "coordinates.parquet";
+const INDEX: &str = "barcode.index";
 
 pub(crate) struct Reference {
     table: ChipTable,
@@ -104,7 +107,7 @@ impl Reference {
         let required = partition::scratch_bytes(&self.region, self.width)?;
         let scratch = crate::utils::resources::scratch(dest, None, required, ".scratch-")?;
         let parts = self.extract_spots(scratch.path())?;
-        let mut writer = parquet::open(&dest.join("coordinates.parquet"))?;
+        let mut writer = parquet::open(&dest.join(COORDINATES))?;
         let mut collection = self.whitelist_n.map(|_| BarcodeCollection::default());
         self.write_coordinates(scratch.path(), parts, &mut writer, &mut collection)?;
         scratch.close()?;
@@ -115,7 +118,7 @@ impl Reference {
             .transpose()?;
         parquet::finish(writer, &self.reference_meta)?;
         if let Some(plan) = plan {
-            plan.build().save(&dest.join("barcode.index"))?;
+            plan.build().save(&dest.join(INDEX))?;
         }
         Ok(())
     }
@@ -188,10 +191,17 @@ impl Reference {
         Ok(plan)
     }
 
-    pub(crate) fn publish(mut self, output: &Path) -> ResultBox<Value> {
-        let stage = Staging::new(output, ".reference-")?;
+    pub(crate) fn publish(mut self, output: &Path, mut files: Outputs) -> ResultBox<Value> {
+        let stage = Staging::directory(output, ".reference-")?;
+        files.check(&output.join(COORDINATES))?;
+        if self.whitelist_n.is_some() {
+            files.check(&output.join(INDEX))?;
+        } else if output.join(COORDINATES).is_file() {
+            // A standalone whitelist index in a new sample directory is unrelated.
+            files.retire_on_force(&output.join(INDEX))?;
+        }
         self.export(stage.path())?;
-        stage.publish(output)?;
+        stage.publish_files(output, files)?;
         Ok(self.reference_meta)
     }
 }

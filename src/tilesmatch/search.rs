@@ -86,7 +86,7 @@ impl TileSearch {
                         })
                 })
             });
-            bar.finish();
+            bar.finish_and_clear();
             result?;
         }
         Ok(counts)

@@ -88,13 +88,12 @@ impl Counts {
 }
 
 impl CorrectionBatch {
-    pub(crate) fn execute(self) -> Result<(), AppError> {
+    pub(crate) fn execute(self, mut outputs: Outputs) -> Result<(), AppError> {
         const BATCH_SIZE: usize = 65_536;
         let index = &self.index;
         let mut reader = QueryReader::open(&self.input, index.l())?;
         let pool = worker_pool(self.cores)?;
         let corrector = Corrector::new(index, self.rules);
-        let mut outputs = Outputs::default();
         let sink: Box<dyn Write> = if self.output == "-" {
             Box::new(io::stdout())
         } else {

@@ -17,14 +17,17 @@ use clap::Parser;
 #[command(next_line_help = true)]
 #[command(after_long_help = r#"Examples
   opentools build-tile-index -I chip
-  opentools build-tile-index -I chip --temp-dir scratch --memory 4G -@ 4
+  opentools build-tile-index -I chip --force --temp-dir scratch --memory 4G -@ 4
 
 Build once for repeated searches. This creates chip/tiles.index.
-Move any previous tiles.index aside before rebuilding in OTTILE03 format.
+Use --force to rebuild an existing index in OTTILE03 format.
 Without it, tilesmatch scans the chip through Tabix."#)]
 pub struct BuildTileIndexArgs {
+    /// Replace the existing tiles.index only after the new index is complete.
+    #[arg(long)]
+    pub force: bool,
     /// Any v4 chip directory (2–64 bp barcodes) or barcodes.txt.gz with chip.json and Tabix index.
-    /// Creates tiles.index next to the table without overwriting an existing index.
+    /// Creates tiles.index next to the table (requires --force if already present).
     #[arg(short = 'I', long)]
     pub reference: PathBuf,
     /// Scratch directory for external sorting. Defaults to the chip directory with system temporary storage as a fallback.

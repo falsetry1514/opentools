@@ -1,3 +1,44 @@
+# opentools 1.0.0
+
+First stable Rust CLI release for chip construction, tile matching, reference
+export, barcode correction and FASTQ demultiplexing.
+
+The pre-1.0 aliases for demux, build-chip and tilesmatch have been removed.
+See the [option migration table](docs/CLI.md#cli-compatibility).
+
+## Upgrading from 0.2.0
+
+Rebuild chip tables and correction indexes from the original inputs.
+Use separate hardware and library presets. Replace `touchbarcode` with
+`build-chip` and `makewhitelist` with `build-reference`. For external
+whitelists, run `build-index` before `correctbarcode` or `demux`.
+See the [index rebuild guide](docs/FORMATS.md#upgrading-to-100) for commands.
+
+## Upgrading from rc.1
+
+Keep v4 chip tables and OTBC10v6 correction indexes. Rebuild incompatible
+tile indexes with `opentools build-tile-index -I chip --force`.
+
+## Upgrading from rc.2
+
+Existing chip tables, reference coordinates, tile indexes and barcode indexes can be reused.
+Older candidate JSON remains valid input to `build-reference`.
+
+- `tilesmatch` now requires 100,000 distinct usable barcodes by default. Positive `-n N`
+  requires N distinct usable barcodes and defaults to a cutoff of N / 1,000,000,000.
+  Use `-n 10000` for the rc.2 default size and cutoff. Short inputs now fail explicitly.
+  For all available barcodes use `-n 0` (cutoff 0.1). An explicit `--threshold` takes precedence.
+- The larger sample can change boundary tiles and increase runtime. Candidate maps adapt
+  to terminal width. JSON gains `opentools_version` and `parameters`, including the search method.
+- Replacing existing coordinates with `build-reference --no-index --force` removes the
+  previous reference's `barcode.index`. Changing an S4 chip to a different platform
+  removes its obsolete `barcode_stats.tsv` on success.
+- Output directories can be reused. Missing parents are created. Existing result files,
+  including `tilesmatch -o` reports, require `--force`. Failed publication attempts to restore old files.
+- `build-chip --force` removes an obsolete `tiles.index` on success. Run `build-tile-index` to rebuild it.
+- `preset export --all` stages the complete set. `preset import --force` replaces a user preset
+  with the same name and type. Built-in names remain reserved.
+
 # opentools 1.0.0-rc.2
 
 ## Upgrading from rc.1

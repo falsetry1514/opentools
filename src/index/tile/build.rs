@@ -1,13 +1,7 @@
 // ------------------
 // 1. std
 // ------------------
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::Path,
-    sync::Mutex,
-    time::Instant,
-};
+use std::{fs, io::Write, path::Path, sync::Mutex, time::Instant};
 
 // ------------------
 // 2. external crates
@@ -20,7 +14,7 @@ use rayon::prelude::*;
 use super::{Header, ResultBox, codec::Layout, path, sort, writer::IndexWriter};
 use crate::chip::table::{ChipReader, ChipTable, barcode};
 use crate::{
-    io::partition::Partition,
+    io::{output::Outputs, partition::Partition},
     utils::{progress, resources},
 };
 
@@ -96,6 +90,7 @@ pub(crate) fn build(
     temp: Option<&Path>,
     memory: usize,
     threads: usize,
+    outputs: Outputs,
 ) -> ResultBox<()> {
     let start = Instant::now();
     let mut reader = ChipReader::open(&table.path)?;
@@ -116,6 +111,7 @@ pub(crate) fn build(
         layout.record_size()
     );
     let settings = Build {
+        outputs,
         table,
         temp,
         memory,
@@ -131,6 +127,7 @@ pub(crate) fn build(
     }
 }
 struct Build<'a> {
+    outputs: Outputs,
     table: &'a ChipTable,
     temp: Option<&'a Path>,
     memory: usize,
@@ -142,6 +139,7 @@ struct Build<'a> {
 impl Build<'_> {
     fn run<const N: usize>(self) -> ResultBox<()> {
         let Self {
+            mut outputs,
             table,
             temp,
             memory,
@@ -174,9 +172,7 @@ impl Build<'_> {
             scratch.path().display()
         );
         let dir = scratch.path();
-        let stage = crate::io::staging::Staging::new(&target, ".tiles.index.")?;
-        let pending = stage.path().join("tiles.index");
-        let file = File::create_new(&pending)?;
+        let file = outputs.create_file(&target)?;
         let mut out = IndexWriter::<N>::new(file, &header, layout)?;
         pool.install(|| {
             partition::<N>(layout, table, &header, dir, workers).map_err(|e| e.to_string())
@@ -204,7 +200,7 @@ impl Build<'_> {
         })?;
         bar.finish();
         let counts = out.finish()?;
-        fs::hard_link(&pending, &target)?;
+        outputs.commit()?;
         eprintln!(
             "Wrote {} pairs (concrete, N windows, fallback: {:?}) in {:.3}s to {}",
             counts.iter().sum::<u64>(),

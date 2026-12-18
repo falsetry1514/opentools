@@ -76,6 +76,20 @@ pub(super) fn builtin(key: &str) -> Option<&'static str> {
     BUILTINS.iter().find(|(n, _)| *n == key).map(|(_, s)| *s)
 }
 
+pub(crate) fn protect_preset(
+    files: &mut crate::io::output::Outputs,
+    key: Option<&str>,
+) -> Result<()> {
+    if let Some(key) = key.filter(|k| builtin(k).is_none()) {
+        if key.ends_with(".toml") {
+            files.protect(key);
+        } else {
+            files.protect(installed(key)?);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn source(key: &str) -> Result<String> {
     if let Some(text) = builtin(key) {
         return Ok(text.to_string());

@@ -14,12 +14,13 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::{
     argparse::build_chip::BuildChipArgs,
     chip::{Chip, ResultBox, input::Input, manifest::ChipManifest, write::ChipWriter},
-    io::staging::Staging,
-    preset::{Preset, chip::ChipPreset},
+    io::{output::Outputs, staging::Staging},
+    preset::{Preset, chip::ChipPreset, registry::protect_preset},
     utils::{cores::resolve_cores, error::AppError},
 };
 
 pub struct InitBuildChipArgs {
+    files: Outputs,
     input: Input,
     output: PathBuf,
     chip: Chip,
@@ -30,14 +31,17 @@ pub struct InitBuildChipArgs {
 impl BuildChipArgs {
     pub fn init(self) -> Result<InitBuildChipArgs, AppError> {
         let invalid = |msg: &str| AppError::InvalidInput(msg.to_owned());
-        if self.output.try_exists()? || self.output.is_symlink() {
-            return Err(invalid("chip output already exists"));
-        }
         if self.cores == Some(0) {
             return Err(invalid("--cores must be positive"));
         }
-        let chip = Chip::from_preset(ChipPreset::load(&self.chip_preset)?)
-            .map_err(|e| invalid(&e.to_string()))?;
+        let mut files = Outputs::new(self.force);
+        let geometry = ChipPreset::load(&self.chip_preset)?;
+        if let Some(offsets) = &geometry.offsets {
+            files.protect(offsets);
+        }
+        protect_preset(&mut files, Some(&self.chip_preset))?;
+        protect_preset(&mut files, self.preset.as_deref())?;
+        let chip = Chip::from_preset(geometry).map_err(|e| invalid(&e.to_string()))?;
         let selected = self
             .tile_list
             .map(|ids| {
@@ -51,9 +55,29 @@ impl BuildChipArgs {
         let input = if let Some(run) = self.bcl {
             Input::bcl(run, positions, &chip)?
         } else {
-            Input::fastq(self.fastq.paths(&positions)?, positions)?
+            let paths = self.fastq.paths(&positions)?;
+            files.protect_inputs(paths.iter().flatten());
+            Input::fastq(paths, positions)?
         };
+        files.check_all(
+            ["barcodes.txt.gz", "barcodes.txt.gz.tbi", "chip.json"]
+                .map(|name| self.output.join(name)),
+        )?;
+        let stats = self.output.join("barcode_stats.tsv");
+        if chip.is_s4() {
+            files.check(&stats)?;
+        } else if self.force && stats.is_file() && ChipManifest::was_s4(&self.output) {
+            files.retire(&stats)?;
+        }
+        if matches!(&input, Input::Bcl(..)) {
+            files.check(&self.output.join("bcl-convert.log"))?;
+        }
+        // A fresh chip_id invalidates the old reverse index, even for identical reads.
+        if self.output.is_dir() {
+            files.retire(&self.output.join("tiles.index"))?;
+        }
         Ok(InitBuildChipArgs {
+            files,
             input,
             selected,
             output: self.output,
@@ -66,7 +90,7 @@ impl BuildChipArgs {
 impl InitBuildChipArgs {
     pub fn run(self) -> Result<(), AppError> {
         (|| -> ResultBox<()> {
-            let stage = Staging::new(&self.output, ".build-chip-")?;
+            let stage = Staging::directory(&self.output, ".build-chip-")?;
             let reads = self.input.prepare(stage.path(), self.selected.as_ref())?;
             let summary = ChipWriter::new(&self.chip, &reads, self.cores, self.selected.as_ref())
                 .write(stage.path())?;
@@ -77,7 +101,7 @@ impl InitBuildChipArgs {
                 summary,
             )?;
             manifest.save(stage.path())?;
-            stage.publish(&self.output)?;
+            stage.publish_files(&self.output, self.files)?;
             println!(
                 "{}: {} spots across {} tiles",
                 self.output.display(),

@@ -17,6 +17,7 @@ use clap::Args;
 #[command(next_line_help = true)]
 #[command(after_long_help = r#"Examples
   opentools build-reference -I chip --matches matches.json --candidate-id 1 -o sample
+  opentools build-reference -I chip --matches sample/match.json --candidate-id 1 -o sample --force
   opentools build-reference -I chip --tile-list 11101 11102 -o region --no-index
 
 Choose an ID from this chip's report or specify tiles directly.
@@ -51,9 +52,14 @@ pub struct BuildReferenceArgs {
     /// Print the embedded Parquet metadata as JSON.
     #[arg(long)]
     pub json: bool,
-    /// New sample reference directory.
+    /// Sample directory. Created if missing. Existing directories may contain other files.
+    /// Existing results require --force.
     #[arg(short, long)]
     pub output: PathBuf,
+    /// Replace existing coordinates.parquet and barcode.index after a successful build.
+    /// With --no-index, replacing existing coordinates also removes their old barcode.index on success.
+    #[arg(long)]
+    pub force: bool,
     /// Skip barcode.index. Required for barcodes longer than 32 bases.
     /// Conflicts with --preset and --prefix-len.
     #[arg(long)]

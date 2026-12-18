@@ -22,12 +22,20 @@ pub enum PresetAction {
     /// Create a chip or library preset. Use --from to copy an existing preset.
     #[command(subcommand)]
     Add(Add),
-    /// Validate and install a named TOML file without overwriting.
-    Import { file: PathBuf },
+    /// Validate and install a named TOML file. Built-ins are read-only.
+    Import {
+        file: PathBuf,
+        /// Replace a user preset of the same name and type.
+        #[arg(long)]
+        force: bool,
+    },
     /// Edit a user preset and validate before saving. Uses VISUAL, EDITOR, nano or vi in order.
     Edit { name: String },
-    /// Export a single TOML or all presets into a new directory.
+    /// Export a TOML file or all presets. Missing directories are created.
     Export {
+        /// Replace existing exported files only after preparing the whole set.
+        #[arg(long)]
+        force: bool,
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         name: Option<String>,
         #[arg(long)]

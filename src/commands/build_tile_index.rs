@@ -15,10 +15,12 @@ use crate::{
     argparse::build_tile_index::BuildTileIndexArgs,
     chip::table::ChipTable,
     index::tile as tile_index,
+    io::output::Outputs,
     utils::{cores::resolve_cores, error::AppError},
 };
 
 pub struct InitBuildTileIndexArgs {
+    files: Outputs,
     table: ChipTable,
     temp: Option<PathBuf>,
     memory: usize,
@@ -51,10 +53,11 @@ impl BuildTileIndexArgs {
         let table = ChipTable::open(&self.reference).map_err(|e| invalid(&e.to_string()))?;
         tile_index::validate(&table).map_err(|e| invalid(&e.to_string()))?;
         let path = tile_index::path(&table);
-        if path.try_exists()? || path.is_symlink() {
-            return Err(invalid("tiles.index already exists"));
-        }
+        let mut files = Outputs::new(self.force);
+        files.protect_inputs(table.input_paths());
+        files.check(&path)?;
         Ok(InitBuildTileIndexArgs {
+            files,
             table,
             temp,
             memory,
@@ -65,7 +68,13 @@ impl BuildTileIndexArgs {
 
 impl InitBuildTileIndexArgs {
     pub fn run(self) -> Result<(), AppError> {
-        tile_index::build(&self.table, self.temp.as_deref(), self.memory, self.threads)
-            .map_err(|e| AppError::CommandError(e.to_string()))
+        tile_index::build(
+            &self.table,
+            self.temp.as_deref(),
+            self.memory,
+            self.threads,
+            self.files,
+        )
+        .map_err(|e| AppError::CommandError(e.to_string()))
     }
 }

@@ -136,10 +136,9 @@ impl Demultiplexer {
         )
     }
 
-    pub(crate) fn execute(self) -> Result<(), AppError> {
+    pub(crate) fn execute(self, mut outputs: Outputs) -> Result<(), AppError> {
         let mut reads = self.open_reads()?;
         let pool = worker_pool(self.cores)?;
-        let mut outputs = Outputs::default();
         outputs.add(&self.out1)?;
         if let Some(p) = &self.out2 {
             outputs.add(p)?;

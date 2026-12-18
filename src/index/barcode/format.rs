@@ -48,7 +48,14 @@ impl<T: Write> Write for Checked<T> {
 }
 impl BarcodeIndex {
     pub fn save(&self, path: &Path) -> Result<(), AppError> {
-        let mut outputs = crate::io::output::Outputs::default();
+        self.save_with(path, crate::io::output::Outputs::default())
+    }
+
+    pub(crate) fn save_with(
+        &self,
+        path: &Path,
+        mut outputs: crate::io::output::Outputs,
+    ) -> Result<(), AppError> {
         let file = outputs.create_file(path)?;
         self.write_to(file)?;
         outputs.commit()?;

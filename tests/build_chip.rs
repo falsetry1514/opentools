@@ -212,7 +212,16 @@ fn downstream_requires_manifest_and_rejects_chip_preset() {
     f.fq("input", "10:20", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT");
     f.run(&["-1", "input"], true);
     for args in [
-        vec!["tilesmatch", "-1", "input", "--tile-list", "1012", "--json"],
+        vec![
+            "tilesmatch",
+            "-n",
+            "1",
+            "-1",
+            "input",
+            "--tile-list",
+            "1012",
+            "--json",
+        ],
         vec!["build-reference", "--tile-list", "1012", "-o", "ref"],
     ] {
         let run = |path: &str, extra: &[&str]| {

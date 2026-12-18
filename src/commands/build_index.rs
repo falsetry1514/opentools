@@ -15,8 +15,10 @@ use crate::argparse::build_index::BuildIndexArgs;
 use crate::barcode::correct::{WhitelistN, read_collection};
 use crate::index::barcode::IndexPlan;
 use crate::utils::error::AppError;
+use crate::{io::output::Outputs, preset::registry::protect_preset};
 
 pub struct InitBuildIndexArgs {
+    files: Outputs,
     whitelist: String,
     output: PathBuf,
     prefix_len: Option<usize>,
@@ -25,13 +27,17 @@ pub struct InitBuildIndexArgs {
 
 impl BuildIndexArgs {
     pub fn init(self) -> Result<InitBuildIndexArgs, AppError> {
-        if self.output.try_exists()? || self.output.is_symlink() {
-            return Err(AppError::InvalidInput("index output already exists".into()));
+        let mut files = Outputs::new(self.force);
+        if self.whitelist != "-" {
+            files.protect(&self.whitelist);
         }
+        protect_preset(&mut files, self.preset.as_deref())?;
+        files.check(&self.output)?;
         let whitelist_n = crate::preset::Preset::load(self.preset.as_deref())?
             .correction
             .whitelist_n;
         Ok(InitBuildIndexArgs {
+            files,
             whitelist: self.whitelist,
             output: self.output,
             prefix_len: self.prefix_len,
@@ -45,7 +51,7 @@ impl InitBuildIndexArgs {
         let collection = read_collection(&self.whitelist)?;
         let plan = IndexPlan::new(collection, self.prefix_len, self.whitelist_n)?;
         let index = plan.build();
-        index.save(&self.output)?;
+        index.save_with(&self.output, self.files)?;
         eprintln!(
             "[build-index] {} unique barcodes, {} bp, layout {} -> {}",
             index.len(),

@@ -22,8 +22,6 @@ pub mod build_tile_index;
 pub mod correctbarcode;
 pub mod demux;
 pub mod fastq;
-#[cfg(feature = "legacy-cli")]
-mod legacy;
 pub mod preset;
 pub mod tilesmatch;
 pub use preset::PresetAction;
@@ -39,7 +37,6 @@ pub use preset::PresetAction;
 #[command(
     after_long_help = "Start with opentools build-chip --help for chip reads or opentools build-index --help for a whitelist."
 )]
-#[cfg_attr(feature = "legacy-cli", command(defer(legacy::attach)))]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,

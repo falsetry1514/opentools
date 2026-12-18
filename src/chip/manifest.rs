@@ -46,6 +46,11 @@ impl ChipManifest {
         Ok(())
     }
 
+    /// Only a previous S4 manifest identifies barcode_stats.tsv as a chip output.
+    pub(crate) fn was_s4(dir: &Path) -> bool {
+        Self::read(&dir.join("chip.json")).is_ok_and(|m| matches!(m.layout, Layout::S4 { .. }))
+    }
+
     pub(super) fn read(path: &Path) -> ResultBox<Self> {
         Ok(serde_json::from_slice(&std::fs::read(path)?)?)
     }

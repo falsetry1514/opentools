@@ -34,6 +34,9 @@ const OPTIONS: &str = "Filtering, barcode correction and parallelism";
 The first example keeps the entire R1. Accepted reads carry CB and, when
 a UMI is defined, UR and UY. Use -p for a second output."#)]
 pub struct DemuxArgs {
+    /// Replace existing output files on success. Missing parent directories are created.
+    #[arg(long)]
+    pub force: bool,
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
     #[arg(long, value_name = "NAME_OR_FILE")]
@@ -54,7 +57,7 @@ pub struct DemuxArgs {
     #[arg(short = 'I', long = "index2", alias = "index-read2", value_name = "FASTQ", help_heading = FILES)]
     pub index2: Option<PathBuf>,
 
-    /// First output FASTQ. Use a new path ending in .gz for gzip compression.
+    /// First output FASTQ. Use a path ending in .gz for gzip compression.
     #[arg(short = 'o', long = "output", value_name = "FASTQ", help_heading = FILES)]
     pub out1: PathBuf,
 
@@ -67,7 +70,7 @@ pub struct DemuxArgs {
     #[arg(short = 'x', long = "barcode-index", value_name = "FILE", help_heading = FILES)]
     pub index: PathBuf,
 
-    /// Write a new metric/value TSV with outcomes, barcode and UMI checks and segment
+    /// Write a metric/value TSV with outcomes, barcode and UMI checks and segment
     /// quality totals. Includes rejected reads. Each pair counts once.
     #[arg(long, value_name = "TSV", help_heading = REPORTS)]
     pub stats: Option<PathBuf>,

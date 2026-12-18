@@ -2,7 +2,50 @@
 
 Treat a chip, a candidate report and a sample reference as separate artifacts.
 Keep `chip_id` as text and Parquet spot and tile IDs as integers. Check the command exit code before
-consuming output. Use new destinations. Do not parse human-readable progress.
+consuming output. Reuse directories freely. Replacing existing files requires `--force`. Do not parse human-readable progress.
+
+## Upgrading to 1.0.0
+
+The 1.x compatibility policy covers documented Rust CLI commands, preset TOML
+and data formats. Readers should accept additional JSON keys and Parquet
+metadata. Preserve the original FASTQ or BCL, presets, whitelist and tile
+selection. Binary indexes are derived files. Their internal encoding may
+change during 1.x. Incompatible versions are rejected with a rebuild hint.
+
+| Input | Action |
+| --- | --- |
+| 0.2.0 or a chip without a v4 manifest | Rebuild from the original reads with `build-chip` in a new directory. Repeat matching and reference export using the new chip ID. |
+| rc.1 | Keep the v4 chip and OTBC10v6 barcode index. Replace older tile indexes using the same chip. |
+| rc.2 | Keep v4 chips, OTTILE03, OTBC10v6, existing references and candidate reports. No format migration is needed. |
+| Old candidate JSON | Verify the chip ID and candidate before use. Reports predating 1.0.0 may omit the version and parameters. |
+| Missing or incompatible index | Follow the relevant rebuild procedure below. Do not mix files from different chips or regions. |
+
+### Rebuilding indexes
+
+- **Chip coordinates.** Keep `barcodes.txt.gz.tbi` beside its matching BGZF table.
+  If either is lost or damaged, restore the matching chip directory from backup
+  or run `build-chip` again from the original reads. A new chip ID requires new matches.
+- **Tile lookup.** `tiles.index` is optional. With no index, `tilesmatch` scans through
+  Tabix. Use `--full` to bypass an incompatible index for a full scan. Rebuild
+  the index beside the original chip, allowing space for the old and new files
+  and sorting scratch space.
+- **Barcode correction.** Rebuild an external whitelist index with the original whitelist
+  and correction preset. For a spatial reference, repeat the original selection
+  with the same chip and library preset. This replaces both the coordinates and
+  the index. Verify the selection first. Use a new output directory if unsure.
+  A successful `--no-index --force` replacement removes the previous reference index.
+
+```sh
+# Tile lookup
+opentools build-tile-index -I chip --force
+# Correction from an external whitelist
+opentools build-index -w whitelist.txt --preset openst32bc -o barcode.index --force
+# Correction and coordinates from an existing chip and candidate
+opentools build-reference -I chip --matches matches.json --candidate-id 1 --preset openst32bc -o sample --force
+```
+
+For direct tile selection reuse the original `--tile-list` instead of the
+candidate arguments. Reuse explicit prefix or preset overrides where applicable.
 
 ## Chip directory
 
@@ -33,7 +76,7 @@ It conflicts with `--tile-list`.
 
 ## Candidate JSON
 
-Use `tilesmatch -o matches.json` for a file or `--json` for stdout.
+Use `tilesmatch -o matches.json` for a file or `--json` for stdout. Missing parent directories are created. Use `--force` to replace a previous report, including when no candidates pass.
 The human-readable report and `--quiet` output are unsuitable as
 `build-reference --matches` input.
 
@@ -42,13 +85,14 @@ The human-readable report and `--quiet` output are unsuitable as
 | `chip_id`, `chip_type` | Identity of the source chip. Reject a report from a different chip. |
 | `sample` | Single path string or an object keyed by the used read sources. |
 | `sample_barcode_pos` | One position string or an ordered array of position strings. Preserve array order. |
-| `sampled` | Number of distinct sampled library barcodes. The default limit is 10,000. Zero as the CLI limit requests the whole stream. |
+| `opentools_version` | CLI version that generated this report (added in 1.0.0). |
+| `parameters` | Effective `num_barcode` (0 means all), `threshold` and `min_block_tiles`. `search_mode` is `index` or `scan`. `full` records explicit `--full`. `tile_list` is the sorted set of requested labels or null for unrestricted search. Older reports omit this object. |
+| `sampled` | Number of distinct sampled library barcodes. The default is 100,000. A positive request must be met in full. Zero requests the whole stream. |
 | `scores[]` | Per tile, `tile`, `geometry`, `matched`, `total`, `ratio`. |
 | `candidates[]` | Ranked regions with one-based `candidate_id`, `tiles`, `lane`, `surface`, `n_tiles`, `matched`, `avg_matched`, `avg_ratio` and display `grid`. |
 
 For each tile, count distinct matching chip barcodes and divide by all
-records on that tile. Discard all-N sample barcodes before counting distinct sequences. Partial N wildcards apply on either side. Every passing tile needs a hit, even at zero cutoff. The default cutoff
-is inclusive at 0.00001. Four-neighbor connected blocks require at least
+records on that tile. Discard all-N sample barcodes before counting distinct sequences. Partial N wildcards apply on either side. Every passing tile needs a hit, even at zero cutoff. The inclusive cutoff defaults to N / 1,000,000,000 (0.0001 for 100,000) for positive N and 0.1 for `-n 0`. Four-neighbor connected blocks require at least
 four passing tiles by default. The block ratio is the arithmetic mean of
 the per-tile ratios. For example, three tiles scoring 1 and a fourth
 scoring 0.5 produce 0.875. Rank by total hits, mean hits, mean ratio and
@@ -58,7 +102,10 @@ candidate list is a valid search result. Stop before building a reference.
 ## Sample reference directory
 
 `build-reference` writes `coordinates.parquet` and, unless `--no-index`
-is selected, `barcode.index`. Require one lane and a single S4 surface per
+is selected, `barcode.index`. The sample directory may already exist.
+Use `--force` to replace existing results. When `--no-index --force` replaces
+existing coordinates, it removes the old reference index on success.
+An index without a previous coordinates file is left alone. Require one lane and a single S4 surface per
 region. The `--matches` and `--candidate-id` pair is mutually exclusive
 with `--tile-list`. Direct tile selection leaves `sample_fastq`,
 `sample_barcode_pos` and `candidate_id` null. Never infer sample orientation
@@ -154,8 +201,8 @@ requires R2. Without explicit slicing the outputs default to full R1 and R2.
 ## Implementation details for diagnostics
 
 The current tile index chooses a prefix width, N window and tile ordinal
-width from the chip metadata. Only OTTILE03 is accepted. Move the old tiles.index aside and run
-`opentools build-tile-index -I chip`, or use `tilesmatch --full` to bypass it.
+width from the chip metadata. Only OTTILE03 is accepted. Run
+`opentools build-tile-index -I chip --force`, or use `tilesmatch --full` to bypass it.
 
 Both correction builders plan from unique barcodes in ASCII order.
 The automatic layout can use a direct bitmap, split hash or dense prefix

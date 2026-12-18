@@ -21,7 +21,23 @@ use crate::{
     utils::position::Position,
 };
 
+pub(crate) struct MatchRun {
+    pub sampled: usize,
+    pub parameters: MatchParameters,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct MatchParameters {
+    pub num_barcode: usize,
+    pub threshold: f64,
+    pub min_block_tiles: usize,
+    pub search_mode: &'static str,
+    pub full: bool,
+    pub tile_list: Option<Vec<String>>,
+}
+
 pub(crate) struct TilesMatchReport {
+    pub files: crate::io::output::Outputs,
     pub output: Option<PathBuf>,
     pub json: bool,
     pub quiet: bool,
@@ -29,14 +45,18 @@ pub(crate) struct TilesMatchReport {
 }
 impl TilesMatchReport {
     pub(crate) fn write(
-        &self,
+        mut self,
         table: &ChipTable,
         fastq: &[Option<PathBuf>; 4],
         positions: &[Position],
-        sampled: usize,
+        run: MatchRun,
         scores: &[TileCounts],
         regions: &[Block<'_>],
     ) -> ResultBox<()> {
+        let MatchRun {
+            sampled,
+            parameters,
+        } = run;
         let result = if self.output.is_some() || self.json {
             let candidates = regions
                 .iter()
@@ -90,6 +110,8 @@ impl TilesMatchReport {
                 "chip_id": table.info.chip_id,
                 "sample": sample,
                 "sample_barcode_pos": if layout.len()==1 {json!(layout[0])} else {json!(layout)},
+                "opentools_version": env!("CARGO_PKG_VERSION"),
+                "parameters": parameters,
                 "sampled": sampled,
                 "candidates": candidates,
                 "scores": score_rows,
@@ -98,13 +120,12 @@ impl TilesMatchReport {
             None
         };
         if let Some(path) = &self.output {
-            let mut files = crate::io::output::Outputs::default();
-            let mut out = files.create(path)?;
+            let mut out = self.files.create(path)?;
             serde_json::to_writer_pretty(&mut out, &result)?;
             writeln!(out)?;
             out.flush()?;
             drop(out);
-            files.commit()?;
+            self.files.commit()?;
         }
 
         if !self.json
@@ -128,47 +149,9 @@ impl TilesMatchReport {
                         .join(" ")
                 );
             }
-        } else if regions.is_empty() {
-            println!("No connected candidate passed the filters");
         } else {
-            for (i, b) in regions.iter().enumerate() {
-                let t = &b.scores[0].tile;
-                let group = match t.group() {
-                    (Some(lane), Some(surface)) => format!(", lane={lane}, surface={surface}"),
-                    _ => String::new(),
-                };
-                println!(
-                    "candidate {}: tiles={}, matched={}, avg_matched={:.1}, avg_ratio={:.6}{group}",
-                    i + 1,
-                    b.scores.len(),
-                    b.matched,
-                    b.avg(),
-                    b.ratio,
-                );
-                println!(
-                    "  tiles:\n    {}",
-                    result
-                        .as_ref()
-                        .and_then(|r| r["candidates"][i]["grid"].as_str())
-                        .map(std::borrow::Cow::Borrowed)
-                        .unwrap_or_else(|| std::borrow::Cow::Owned(b.grid()))
-                        .replace('\n', "\n    ")
-                );
-                if self.report == ReportMode::Full {
-                    println!("  Tile id\tTotal number\tMatched number\tMatch ratio\tPass");
-                    for s in &b.scores {
-                        println!(
-                            "  {}\t{}\t{}\t{:.6}\t1",
-                            s.tile.id,
-                            s.total,
-                            s.matched,
-                            ratio(s)
-                        );
-                    }
-                }
-            }
+            super::display::print_candidates(regions, sampled, self.report);
         }
-
         Ok(())
     }
 }

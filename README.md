@@ -4,27 +4,24 @@ OpenTools is a Rust CLI for spatial sequencing. It locates samples on
 Illumina S4, GeneMind and custom chips, exports spot coordinates, and
 corrects and tags FASTQ reads.
 
-## What changed since 0.2.0
+## What changed in 1.0.0
 
-- `build-chip` replaces `touchbarcode`. Chip geometry and library layout now use separate presets.
-- `build-reference` replaces `makewhitelist` and writes Parquet coordinates and a reusable barcode index.
-- For external whitelists, use `build-index` before `correctbarcode` or `demux`.
+- Coming from 0.2.0, use `build-chip` and `build-reference` to create a v4 chip, Parquet coordinates and a correction index. Keep rc.2 data and indexes.
+- `tilesmatch` requires 100,000 distinct usable barcodes by default. Use `-n 10000` for the rc.2 sample size and cutoff.
+- You can reuse output directories. Use `--force` to replace files. Rebuilding a chip invalidates its tile index.
 
-From 0.2.0, rebuild chip tables and correction indexes. From rc.1, keep
-v4 chips and `barcode.index`. Move any old `tiles.index` aside and run
-`opentools build-tile-index -I chip` to restore accelerated searches.
-See the [changelog](CHANGELOG.md) for migration details.
+See the [upgrade and index rebuild guide](docs/FORMATS.md#upgrading-to-100) and [changelog](CHANGELOG.md).
 
-## Install the release candidate
+## Install
 
-From the rc.2 source directory with [build dependencies](docs/DEPENDENCIES.md) installed, run
+Install the [build dependencies](docs/DEPENDENCIES.md) first. To build from the 1.0.0 source directory, run
 
 ```sh
 cargo install --path . --locked
 opentools --version
 ```
 
-Once rc.2 is published, use `cargo install opentools --version '=1.0.0-rc.2' --locked`.
+For the crates.io release, use `cargo install opentools --version '=1.0.0' --locked`.
 
 ## Quick start
 
@@ -35,6 +32,9 @@ the chip once and locate the sample.
 opentools build-chip --chip-preset illumina-s4 -1 chip.fq.gz -o chip
 opentools tilesmatch -I chip -1 sample_R1.fq.gz -o matches.json
 ```
+
+The default cutoff is 0.0001. For smaller inputs, reduce `-n` or
+use `-n 0` to read all barcodes (cutoff 0.1). Set `--threshold` to override.
 
 Review the ranked regions in `matches.json`. If candidate 1 is the
 region you want, export its coordinates and correction index.

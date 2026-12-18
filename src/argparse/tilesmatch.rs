@@ -33,6 +33,7 @@ pub enum ReportMode {
 #[command(after_long_help = r#"Examples
   opentools tilesmatch -I chip -1 sample_R1.fq.gz -o matches.json
   opentools tilesmatch -I chip -1 sample_R1.fq.gz --full --json
+  opentools tilesmatch -I chip -1 small.fq.gz -n 0 --threshold 0.00001
   opentools tilesmatch -I lane -1 sample.fq.gz --preset openst28bc --tile-list R001C045 --min-block-tiles 1
 
 Supply only reads used for the sample barcode. Each tile scores distinct
@@ -40,6 +41,9 @@ matching chip barcodes divided by all spots on that tile. N is a wildcard
 on either side. All-N sample barcodes are skipped before sampling.
 Review candidates in the JSON before running build-reference."#)]
 pub struct TilesMatchArgs {
+    /// Replace the JSON report specified by -o on success. Missing parent directories are created.
+    #[arg(requires = "output", long)]
+    pub force: bool,
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
     #[arg(long, value_name = "NAME_OR_FILE")]
@@ -47,7 +51,7 @@ pub struct TilesMatchArgs {
     #[command(flatten)]
     pub fastq: super::fastq::FastqArgs,
 
-    /// Write all tile scores and candidates to a new JSON file.
+    /// Write version, effective parameters, tile scores and candidates to JSON. Use --force to replace an existing report.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Print the complete result as JSON.
@@ -71,13 +75,15 @@ pub struct TilesMatchArgs {
     #[arg(long, conflicts_with = "tile_list")]
     pub(crate) full: bool,
 
-    /// Stop sampling after this many distinct library barcodes (default 10000). Set 0 to read
-    /// all usable barcodes. All-N samples are rejected.
+    /// Require this many distinct usable barcodes (default 100000 on all chips).
+    /// Fewer cause an error. Set 0 to use the entire input. Empty and all-N inputs fail.
+    /// Above 1000000000, specify --threshold explicitly.
     #[arg(short, long)]
     pub(crate) num_barcode: Option<usize>,
 
-    /// Minimum matched / total barcode ratio on one tile. Default 0.00001, calibrated for
-    /// 10000 sampled barcodes. Even at zero, each tile needs at least one hit.
+    /// Minimum inclusive tile ratio. Defaults to N / 1,000,000,000 for a positive
+    /// sample size N (100000 gives 0.0001), or 0.1 with -n 0. An explicit value
+    /// in [0, 1] overrides either rule. Even at zero, each tile needs a hit.
     #[arg(short = 'M', long)]
     pub(crate) threshold: Option<f64>,
 
@@ -85,7 +91,7 @@ pub struct TilesMatchArgs {
     #[arg(long)]
     pub(crate) min_block_tiles: Option<usize>,
 
-    /// Output detail for each candidate: minimal (default) lists block statistics and tiles;
+    /// Output detail for each candidate: minimal (default) shows a summary and tile map;
     /// full adds per-tile counts and ratios.
     #[arg(long, value_enum, conflicts_with_all=["json","quiet"])]
     pub(crate) report: Option<ReportMode>,

@@ -34,6 +34,14 @@ pub(crate) struct ChipTable {
 }
 
 impl ChipTable {
+    pub(crate) fn input_paths(&self) -> [PathBuf; 3] {
+        [
+            self.path.clone(),
+            self.path.with_file_name("chip.json"),
+            self.path.with_file_name("barcodes.txt.gz.tbi"),
+        ]
+    }
+
     pub(crate) fn open(input: &Path) -> ResultBox<Self> {
         let path = if input.is_dir() {
             input.join("barcodes.txt.gz")

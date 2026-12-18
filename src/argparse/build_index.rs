@@ -24,6 +24,9 @@ The first barcode sets the width. By default, a whitelist containing N
 creates an N-aware index. Set whitelist_n = "reject" under [correction]
 to fail on N. Rebuild older indexes before using correctbarcode or demux."#)]
 pub struct BuildIndexArgs {
+    /// Replace existing output files on success. Missing parent directories are created.
+    #[arg(long)]
+    pub force: bool,
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
     #[arg(long, value_name = "NAME_OR_FILE")]
@@ -34,7 +37,7 @@ pub struct BuildIndexArgs {
     #[arg(short = 'w', long, value_name = "FILE")]
     pub whitelist: String,
 
-    /// New index file, e.g. barcode.index, for correctbarcode or demux.
+    /// Index file, e.g. barcode.index, for correctbarcode or demux.
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
 

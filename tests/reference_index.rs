@@ -15,6 +15,10 @@ use tempfile::tempdir;
 // ------------------
 // (none)
 
+fn snapshot_reference(dir: &Path) -> [Vec<u8>; 2] {
+    ["coordinates.parquet", "barcode.index"].map(|name| fs::read(dir.join(name)).unwrap())
+}
+
 fn run(root: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new(env!("CARGO_BIN_EXE_opentools"))
         .current_dir(root)
@@ -130,4 +134,132 @@ fn identical_index_from_repeated_rows_and_counted_whitelist() {
             fs::read(root.join("ref/barcode.index")).unwrap()
         );
     }
+}
+
+#[test]
+fn reuse_sample_directory_and_replace_only_requested_results() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let sample = root.join("sample");
+    fs::create_dir(&sample).unwrap();
+    let read = format!(
+        "@run:L02:R001C012:12:34\n{}\n+\n{}\n",
+        "ACGT".repeat(8),
+        "I".repeat(32)
+    );
+    fs::write(sample.join("R1.fq"), &read).unwrap();
+    run(
+        root,
+        &[
+            "build-chip",
+            "--chip-preset",
+            "genemind",
+            "-1",
+            "sample/R1.fq",
+            "-o",
+            "chip",
+        ],
+    );
+    run(
+        root,
+        &[
+            "tilesmatch",
+            "-I",
+            "chip",
+            "-1",
+            "sample/R1.fq",
+            "-n",
+            "1",
+            "--min-block-tiles",
+            "1",
+            "-o",
+            "sample/match.json",
+        ],
+    );
+    let matches = fs::read(sample.join("match.json")).unwrap();
+    let mut args = vec![
+        "build-reference",
+        "--preset",
+        "openst32bc",
+        "-I",
+        "chip/barcodes.txt.gz",
+        "--matches",
+        "sample/match.json",
+        "--candidate-id",
+        "1",
+        "-o",
+        "fresh",
+    ];
+    run(root, &args);
+    *args.last_mut().unwrap() = "sample";
+    run(root, &args);
+    let check = || {
+        for name in ["coordinates.parquet", "barcode.index"] {
+            assert_eq!(
+                fs::read(root.join("fresh").join(name)).unwrap(),
+                fs::read(sample.join(name)).unwrap()
+            );
+        }
+    };
+    check();
+    let reject = |args: &[&str], msg: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_opentools"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(msg),
+            "{:?}",
+            out
+        );
+    };
+    let pq = sample.join("coordinates.parquet");
+    let index = sample.join("barcode.index");
+    fs::write(&pq, "old coordinates").unwrap();
+    fs::write(&index, "old index").unwrap();
+    reject(&args, "--force");
+    assert_eq!(fs::read(&pq).unwrap(), b"old coordinates");
+    args.push("--force");
+    run(root, &args);
+    check();
+    let before = snapshot_reference(&sample);
+    reject(
+        &[
+            "build-reference",
+            "-I",
+            "chip",
+            "--tile-list",
+            "999999",
+            "--no-index",
+            "--force",
+            "-o",
+            "sample",
+        ],
+        "tile",
+    );
+    assert_eq!(snapshot_reference(&sample), before);
+    run(
+        root,
+        &[
+            "build-reference",
+            "-I",
+            "chip",
+            "--tile-list",
+            "R001C012",
+            "--no-index",
+            "--force",
+            "-o",
+            "sample",
+        ],
+    );
+    assert!(pq.is_file() && !index.exists());
+    fs::write(&pq, &matches).unwrap();
+    args[6] = "sample/coordinates.parquet";
+    reject(&args, "overwrite input");
+    assert_eq!(fs::read(&pq).unwrap(), matches);
+    assert_eq!(fs::read(sample.join("match.json")).unwrap(), matches);
+    assert_eq!(fs::read_to_string(sample.join("R1.fq")).unwrap(), read);
+    assert_eq!(fs::read_dir(&sample).unwrap().count(), 3);
 }

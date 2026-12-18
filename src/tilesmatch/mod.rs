@@ -13,6 +13,7 @@
 // ------------------
 // (none)
 
+mod display;
 pub(crate) mod regions;
 pub(crate) mod report;
 pub(crate) mod scanner;

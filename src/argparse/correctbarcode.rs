@@ -26,6 +26,9 @@ Each query produces a TSV row in input order. S4>T means base 4 becomes T.
 With the default substitution rule, query N counts as one mismatch on
 concrete indexes and acts as a wildcard on N-aware indexes."#)]
 pub struct CorrectBarcodeArgs {
+    /// Replace existing output files on success. Missing parent directories are created.
+    #[arg(long)]
+    pub force: bool,
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
     #[arg(long, value_name = "NAME_OR_FILE")]
@@ -40,8 +43,8 @@ pub struct CorrectBarcodeArgs {
     #[arg(short = 'i', long)]
     pub(crate) input: Option<String>,
 
-    /// New TSV file or stdout (-). One row per parsed query in input order.
-    /// Files are removed on processing errors. Stdout may contain earlier batches on failure.
+    /// TSV file or stdout (-). One row per parsed query in input order.
+    /// Processing errors preserve existing files. Stdout may contain earlier batches on failure.
     /// Columns are barcode, match (* if rejected) and edit. Edit codes are = for exact,
     /// S/I/D for substitution, insertion or deletion, A for ambiguous and X for no match.
     #[arg(short = 'o', long)]
@@ -51,7 +54,7 @@ pub struct CorrectBarcodeArgs {
     #[arg(long)]
     pub(crate) no_header: bool,
 
-    /// Optional new TSV file for counts grouped by edit label, with columns edit and n.
+    /// Optional TSV file for counts grouped by edit label, with columns edit and n.
     #[arg(long)]
     pub(crate) stats_out: Option<String>,
 

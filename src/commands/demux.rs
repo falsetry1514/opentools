@@ -14,6 +14,8 @@
 use crate::{
     argparse::demux::DemuxArgs,
     demux::Demultiplexer,
+    io::output::Outputs,
+    preset::registry::protect_preset,
     utils::{cores::resolve_cores, error::AppError, position::Position},
 };
 
@@ -21,7 +23,7 @@ fn invalid(message: &str) -> AppError {
     AppError::InvalidInput(message.into())
 }
 
-pub struct InitDemuxArgs(Demultiplexer);
+pub struct InitDemuxArgs(Demultiplexer, Outputs);
 impl DemuxArgs {
     pub fn init(self) -> Result<InitDemuxArgs, AppError> {
         if self.cores == Some(0) {
@@ -39,23 +41,30 @@ impl DemuxArgs {
         if self.out2.is_some() && self.r2.is_none() {
             return Err(invalid("--paired-output requires --read2"));
         }
-        let mut paths = std::collections::HashSet::new();
-        for path in [
-            Some(&self.out1),
-            self.out2.as_ref(),
-            self.stats.as_ref(),
-            self.cycle_stats.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !paths.insert(path) {
-                return Err(invalid(
-                    "--output, --paired-output, --stats and --cycle-stats must be distinct",
-                ));
-            }
-        }
+        let mut files = Outputs::new(self.force);
+        files.protect_inputs(
+            [
+                Some(&self.r1),
+                self.r2.as_ref(),
+                self.index1.as_ref(),
+                self.index2.as_ref(),
+                Some(&self.index),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        protect_preset(&mut files, self.preset.as_deref())?;
 
+        files.check_all(
+            [
+                Some(&self.out1),
+                self.out2.as_ref(),
+                self.stats.as_ref(),
+                self.cycle_stats.as_ref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )?;
         let seq1 = sample
             .seq1
             .unwrap_or_else(|| "read1:+:0-end".parse().expect("valid default"));
@@ -91,30 +100,33 @@ impl DemuxArgs {
             return Err(invalid("concatenated barcode length does not match index"));
         }
 
-        Ok(InitDemuxArgs(Demultiplexer {
-            r1: self.r1,
-            r2: self.r2,
-            index1: self.index1,
-            index2: self.index2,
-            index,
-            barcode: sample.barcode.clone(),
-            umi: sample.umi.clone(),
-            filter_umi_n: self.filter_umi_n,
-            filter_umi_homopolymer: self.filter_umi_homopolymer,
-            seq1,
-            seq2,
-            out1: self.out1,
-            out2: self.out2,
-            stats: self.stats,
-            cycle_stats: self.cycle_stats,
-            rules,
-            cores: resolve_cores(self.cores),
-        }))
+        Ok(InitDemuxArgs(
+            Demultiplexer {
+                r1: self.r1,
+                r2: self.r2,
+                index1: self.index1,
+                index2: self.index2,
+                index,
+                barcode: sample.barcode.clone(),
+                umi: sample.umi.clone(),
+                filter_umi_n: self.filter_umi_n,
+                filter_umi_homopolymer: self.filter_umi_homopolymer,
+                seq1,
+                seq2,
+                out1: self.out1,
+                out2: self.out2,
+                stats: self.stats,
+                cycle_stats: self.cycle_stats,
+                rules,
+                cores: resolve_cores(self.cores),
+            },
+            files,
+        ))
     }
 }
 
 impl InitDemuxArgs {
     pub fn run(self) -> Result<(), AppError> {
-        self.0.execute()
+        self.0.execute(self.1)
     }
 }

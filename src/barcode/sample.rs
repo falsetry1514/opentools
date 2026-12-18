@@ -60,6 +60,12 @@ pub(crate) fn sample(
     } else {
         sample_fragments(paths, positions, limit)?
     };
+    if limit > 0 && barcodes.len() < limit {
+        return Err(format!(
+            "requested {limit} distinct usable barcodes, found only {} after skipping all-N barcodes and duplicates. Reduce -n or use -n 0 for all available barcodes",
+            barcodes.len()
+        ).into());
+    }
     Ok((barcodes, width))
 }
 
