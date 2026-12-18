@@ -191,7 +191,7 @@ impl Demultiplexer {
             stats.write_cycles(out)?;
             out.flush()?;
         }
-        outputs.commit();
+        outputs.commit()?;
 
         // Preserve the original CLI summary for interactive runs without TSV output.
         if !enabled {

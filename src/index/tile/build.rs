@@ -19,9 +19,12 @@ use rayon::prelude::*;
 // ------------------
 use super::{Header, ResultBox, codec::Layout, path, sort, writer::IndexWriter};
 use crate::chip::table::{ChipReader, ChipTable, barcode};
-use crate::utils::progress;
+use crate::{
+    io::partition::Partition,
+    utils::{progress, resources},
+};
 
-fn flush<const N: usize>(target: &Mutex<File>, buf: &mut Vec<[u8; N]>) -> ResultBox<()> {
+fn flush<const N: usize>(target: &Mutex<Partition>, buf: &mut Vec<[u8; N]>) -> ResultBox<()> {
     if !buf.is_empty() {
         target
             .lock()
@@ -39,8 +42,9 @@ fn partition<const N: usize>(
     dir: &Path,
     workers: usize,
 ) -> ResultBox<()> {
+    let keep = resources::file_budget().saturating_sub(2 * workers);
     let files = (0..layout.parts())
-        .map(|i| File::create_new(dir.join(i.to_string())).map(Mutex::new))
+        .map(|i| Partition::create(dir.join(i.to_string()), i < keep).map(Mutex::new))
         .collect::<std::io::Result<Vec<_>>>()?;
     let bar = progress::search("Partition tiles", header.tiles.len(), false);
     let chunk = header.tiles.len().div_ceil(workers);
@@ -89,7 +93,7 @@ fn partition<const N: usize>(
 
 pub(crate) fn build(
     table: &ChipTable,
-    temp: &Path,
+    temp: Option<&Path>,
     memory: usize,
     threads: usize,
 ) -> ResultBox<()> {
@@ -98,7 +102,8 @@ pub(crate) fn build(
     let tiles = table.select_tiles(&mut reader, None)?;
     drop(reader);
     let header = Header::new(table, &tiles);
-    let workers = threads.min(tiles.len()).min(memory / (16 << 20));
+    let workers =
+        resources::scan_workers(threads.min(tiles.len())).min((memory / (16 << 20)).max(1));
     let layout = Layout::new(header.width, header.params, table.info.n_spots);
     eprintln!(
         "Tile index: {} spots, {} tiles, {} bp, prefix {}, N seed {}, tile bits {}, scratch bytes per spot {}",
@@ -127,7 +132,7 @@ pub(crate) fn build(
 }
 struct Build<'a> {
     table: &'a ChipTable,
-    temp: &'a Path,
+    temp: Option<&'a Path>,
     memory: usize,
     workers: usize,
     header: Header,
@@ -149,11 +154,26 @@ impl Build<'_> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
             .build()?;
-        let scratch = tempfile::Builder::new()
-            .prefix(".opentools-tiles-")
-            .tempdir_in(temp)?;
-        let dir = scratch.path();
         let target = path(table);
+        let dest = resources::parent(&target);
+        // Each tile with records needs at least one entry. The exact number of
+        // unique pairs (and hence the output size) is only known after sorting.
+        let per_tile = *layout.sizes.iter().min().unwrap() as u64;
+        let minimum = serde_json::to_vec(&header)?.len() as u64
+            + 32
+            + per_tile * header.tiles.iter().filter(|(_, n)| *n > 0).count() as u64;
+        resources::require_space(dest, minimum)?;
+        let bytes = table
+            .info
+            .n_spots
+            .checked_mul(N as u64)
+            .ok_or("scratch size overflow")?;
+        let scratch = resources::scratch(dest, temp, bytes, ".opentools-tiles-")?;
+        eprintln!(
+            "Scratch: {bytes} bytes in {}, sort budget {memory} bytes, {workers} workers",
+            scratch.path().display()
+        );
+        let dir = scratch.path();
         let stage = crate::io::staging::Staging::new(&target, ".tiles.index.")?;
         let pending = stage.path().join("tiles.index");
         let file = File::create_new(&pending)?;

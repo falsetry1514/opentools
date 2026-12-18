@@ -21,7 +21,7 @@ use crate::utils::error::ResultBox;
 
 mod reader;
 mod region;
-pub(crate) use reader::Selection;
+pub(crate) use reader::TileCounts;
 mod tabix;
 pub(crate) use region::{Region, RegionTile};
 pub(crate) use tabix::ChipReader;
@@ -97,6 +97,25 @@ impl ChipTable {
 
 #[inline]
 pub(crate) fn barcode<'a>(row: &'a [u8], tile: &str, width: usize) -> ResultBox<&'a str> {
+    Ok(parse_row(row, tile, width)?.barcode)
+}
+
+pub(crate) struct ChipRow<'a> {
+    x: &'a [u8],
+    y: &'a [u8],
+    pub(crate) barcode: &'a str,
+}
+impl ChipRow<'_> {
+    pub(crate) fn coordinates(&self) -> ResultBox<(u32, u32)> {
+        Ok((
+            std::str::from_utf8(self.x)?.parse()?,
+            std::str::from_utf8(self.y)?.parse()?,
+        ))
+    }
+}
+
+#[inline]
+pub(crate) fn parse_row<'a>(row: &'a [u8], tile: &str, width: usize) -> ResultBox<ChipRow<'a>> {
     // v4 stores the fixed-width barcode last. Validate all four fields,
     // without parsing coordinates or allocating a new record.
     let start = row.len().checked_sub(width + 1).ok_or("short chip row")?;
@@ -105,18 +124,32 @@ pub(crate) fn barcode<'a>(row: &'a [u8], tile: &str, width: usize) -> ResultBox<
         .strip_prefix(tile.as_bytes())
         .and_then(|s| s.strip_prefix(b"\t"))
         .ok_or("invalid chip tile")?;
-    if tail[0] != b'\t'
-        || tail[1..].contains(&b'\t')
-        || coords.iter().filter(|&&b| b == b'\t').count() != 1
-    {
+    let mut fields = coords.split(|&b| b == b'\t');
+    let x = fields.next().unwrap_or_default();
+    let y = fields.next().ok_or("missing chip coordinate")?;
+    if tail[0] != b'\t' || tail[1..].contains(&b'\t') || fields.next().is_some() {
         return Err(format!("invalid chip columns or barcode width in tile {tile}").into());
     }
-    Ok(std::str::from_utf8(&tail[1..])?)
+    Ok(ChipRow {
+        x,
+        y,
+        barcode: std::str::from_utf8(&tail[1..])?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::barcode;
+    use super::{barcode, parse_row};
+
+    #[test]
+    fn only_export_requires_numeric_coordinates() {
+        let row = parse_row(b"R001C004\t123\t456\tACNT", "R001C004", 4).unwrap();
+        assert_eq!(row.coordinates().unwrap(), (123, 456));
+        assert_eq!(row.barcode, "ACNT");
+        let raw = b"11101\tx\t456\tACNT";
+        assert_eq!(barcode(raw, "11101", 4).unwrap(), "ACNT");
+        assert!(parse_row(raw, "11101", 4).unwrap().coordinates().is_err());
+    }
 
     #[test]
     fn reads_four_fields_with_fixed_barcode_width() {

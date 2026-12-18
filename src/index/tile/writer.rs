@@ -20,6 +20,7 @@ use crate::index::{directory::SparseWriter, storage};
 pub(super) struct IndexWriter<const N: usize> {
     layout: Layout,
     out: BufWriter<File>,
+    block: super::blocks::Block,
     dir: SparseWriter,
     previous: Option<[u8; N]>,
     totals: [u64; 5],
@@ -35,6 +36,7 @@ impl<const N: usize> IndexWriter<N> {
         Ok(Self {
             layout,
             out,
+            block: Default::default(),
             dir: SparseWriter::default(),
             previous: None,
             totals: [0; 5],
@@ -49,11 +51,13 @@ impl<const N: usize> IndexWriter<N> {
         self.previous = Some(r);
         let class = (r[0] >> 4) as usize;
         self.totals[class] += 1;
-        self.out.write_all(&r[N - self.layout.sizes[class]..])?;
+        self.block
+            .append(&mut self.out, &r[N - self.layout.sizes[class]..])?;
         Ok(())
     }
 
     pub(super) fn finish(mut self) -> ResultBox<[u64; 5]> {
+        self.block.flush(&mut self.out)?;
         self.dir
             .finish(self.layout.tail + 1, &mut self.out, MAGIC)?;
         storage::finish(&mut self.out)?;

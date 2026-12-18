@@ -16,3 +16,4 @@
 pub(crate) mod barcode;
 pub(crate) mod directory;
 pub(crate) mod storage;
+pub(crate) mod tile;

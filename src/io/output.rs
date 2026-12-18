@@ -41,13 +41,23 @@ impl Stream {
 // Own only newly created paths. A failed open, parse, write or gzip finish rolls them back.
 #[derive(Default)]
 pub(crate) struct Outputs {
-    paths: Vec<PathBuf>,
+    pending: Vec<(tempfile::TempPath, PathBuf)>,
     pub(crate) streams: Vec<Stream>,
 }
 
 impl Outputs {
-    pub(crate) fn commit(mut self) {
-        self.paths.clear();
+    pub(crate) fn commit(mut self) -> std::io::Result<()> {
+        let mut published = Vec::new();
+        for (tmp, path) in self.pending.drain(..) {
+            if let Err(err) = tmp.persist_noclobber(&path) {
+                for owned in published {
+                    let _ = std::fs::remove_file(owned);
+                }
+                return Err(err.error);
+            }
+            published.push(path);
+        }
+        Ok(())
     }
 
     pub(crate) fn create(&mut self, path: &Path) -> Result<BufWriter<File>, AppError> {
@@ -55,12 +65,22 @@ impl Outputs {
     }
 
     pub(crate) fn create_file(&mut self, path: &Path) -> Result<File, AppError> {
-        let file = File::create_new(path).map_err(|e| {
-            AppError::InvalidInput(format!("cannot create {}: {e}", path.display()))
-        })?;
-
-        self.paths.push(path.to_owned());
-
+        if path.try_exists()? || path.is_symlink() {
+            return Err(AppError::InvalidInput(format!(
+                "output already exists: {}",
+                path.display()
+            )));
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".opentools-output-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let (file, tmp) = builder.tempfile_in(parent)?.into_parts();
+        self.pending.push((tmp, path.to_owned()));
         Ok(file)
     }
 
@@ -77,11 +97,23 @@ impl Outputs {
     }
 }
 
-impl Drop for Outputs {
-    fn drop(&mut self) {
-        self.streams.clear();
-        for path in &self.paths {
-            let _ = std::fs::remove_file(path);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_collision_rolls_back_only_owned_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        let mut outputs = Outputs::default();
+        outputs.create_file(&first).unwrap();
+        outputs.create_file(&second).unwrap();
+        assert!(!first.exists() && !second.exists());
+        std::fs::write(&second, "existing").unwrap();
+        assert!(outputs.commit().is_err());
+        assert!(!first.exists());
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "existing");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

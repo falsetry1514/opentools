@@ -38,12 +38,10 @@ const BUILTINS: [(&str, &str); 4] = [
 ];
 
 pub(crate) fn directory() -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("HOME")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| invalid("HOME is unset"))?,
-    )
-    .join(".config/opentools/presets"))
+    Ok(std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| invalid("cannot locate user home directory"))?
+        .join(".config/opentools/presets"))
 }
 
 pub(crate) fn user_name(name: &str) -> Result<()> {
@@ -95,7 +93,9 @@ pub(crate) fn catalog() -> Result<Vec<(String, Document, bool)>> {
     for (name, text) in BUILTINS {
         items.push((name.to_owned(), Document::parse(text.into(), None)?, true))
     }
-    let root = directory()?;
+    let Ok(root) = directory() else {
+        return Ok(items);
+    };
     for kind in ["chip", "library", ""] {
         let dir = root.join(kind);
         if !dir.try_exists()? {

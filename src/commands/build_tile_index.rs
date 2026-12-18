@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use crate::{
     argparse::build_tile_index::BuildTileIndexArgs,
     chip::table::ChipTable,
-    tile_index,
+    index::tile as tile_index,
     utils::{cores::resolve_cores, error::AppError},
 };
 
 pub struct InitBuildTileIndexArgs {
     table: ChipTable,
-    temp: PathBuf,
+    temp: Option<PathBuf>,
     memory: usize,
     threads: usize,
 }
@@ -28,22 +28,26 @@ pub struct InitBuildTileIndexArgs {
 impl BuildTileIndexArgs {
     pub fn init(self) -> Result<InitBuildTileIndexArgs, AppError> {
         let invalid = |msg: &str| AppError::InvalidInput(msg.into());
-        let temp = self.temp_dir.unwrap_or_else(std::env::temp_dir);
-        if !temp.is_dir() {
+        let temp = self.temp_dir;
+        if temp.as_ref().is_some_and(|p| !p.is_dir()) {
             return Err(invalid("invalid temporary directory"));
         }
         if self.cores == Some(0) {
             return Err(invalid("cores must be positive"));
         }
         let value = self.memory.trim();
-        let memory = value
-            .strip_suffix(['G', 'g'])
-            .unwrap_or(value)
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_mul(1 << 30))
-            .filter(|&n| n > 0)
-            .ok_or_else(|| invalid("memory must be whole positive GiB, e.g. 8G"))?;
+        let memory = if value == "auto" {
+            crate::utils::resources::auto_sort_budget()
+        } else {
+            value
+                .strip_suffix(['G', 'g'])
+                .unwrap_or(value)
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_mul(1 << 30))
+                .filter(|&n| n > 0)
+                .ok_or_else(|| invalid("memory must be auto or whole positive GiB, e.g. 8G"))?
+        };
         let table = ChipTable::open(&self.reference).map_err(|e| invalid(&e.to_string()))?;
         tile_index::validate(&table).map_err(|e| invalid(&e.to_string()))?;
         let path = tile_index::path(&table);
@@ -61,7 +65,7 @@ impl BuildTileIndexArgs {
 
 impl InitBuildTileIndexArgs {
     pub fn run(self) -> Result<(), AppError> {
-        tile_index::build(&self.table, &self.temp, self.memory, self.threads)
+        tile_index::build(&self.table, self.temp.as_deref(), self.memory, self.threads)
             .map_err(|e| AppError::CommandError(e.to_string()))
     }
 }

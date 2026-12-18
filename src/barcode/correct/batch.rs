@@ -144,7 +144,7 @@ impl CorrectionBatch {
         if let Some(file) = stats {
             counts.write_stats(file)?;
         }
-        outputs.commit();
+        outputs.commit()?;
         let Counts {
             n_match,
             n_nomatch,

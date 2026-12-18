@@ -11,25 +11,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 // ------------------
 // 3. inner crate
 // ------------------
-use crate::chip::geometry::Tile;
-pub(crate) struct Score {
-    pub(crate) tile: Tile,
-    pub(crate) matched: usize,
-    pub(crate) total: usize,
-}
+use crate::chip::table::TileCounts;
 
-impl Score {
-    pub(crate) fn ratio(&self) -> f64 {
-        if self.total == 0 {
-            0.
-        } else {
-            self.matched as f64 / self.total as f64
-        }
+/// Both search paths use distinct matched chip barcodes over the tile's full read count.
+pub(super) fn ratio(counts: &TileCounts) -> f64 {
+    if counts.total == 0 {
+        0.0
+    } else {
+        counts.matched as f64 / counts.total as f64
     }
 }
 
 pub(crate) struct Block<'a> {
-    pub(crate) scores: Vec<&'a Score>,
+    pub(crate) scores: Vec<&'a TileCounts>,
     pub(crate) matched: usize,
     pub(crate) ratio: f64,
 }
@@ -67,9 +61,12 @@ impl Block<'_> {
     }
 }
 
-pub(crate) fn blocks(scores: &[Score], threshold: f64, minimum: usize) -> Vec<Block<'_>> {
+pub(crate) fn blocks(scores: &[TileCounts], threshold: f64, minimum: usize) -> Vec<Block<'_>> {
     let mut remaining = BTreeMap::new();
-    for score in scores.iter().filter(|s| s.ratio() >= threshold) {
+    for score in scores
+        .iter()
+        .filter(|s| s.matched > 0 && ratio(s) >= threshold)
+    {
         let tile = &score.tile;
         remaining.insert((tile.group(), tile.row, tile.col), score);
     }
@@ -97,7 +94,7 @@ pub(crate) fn blocks(scores: &[Score], threshold: f64, minimum: usize) -> Vec<Bl
         region.sort_by_key(|s| s.tile.tile_id);
         result.push(Block {
             matched: region.iter().map(|s| s.matched).sum(),
-            ratio: region.iter().map(|s| s.ratio()).sum::<f64>() / region.len() as f64,
+            ratio: region.iter().map(|s| ratio(s)).sum::<f64>() / region.len() as f64,
             scores: region,
         });
     }

@@ -72,7 +72,8 @@ impl DemuxArgs {
             .chain(&sample.umi)
             .chain([&seq1])
             .chain(&seq2);
-        let (_, missing) = super::fastq::sources(
+        // R1 also supplies the read identifier even if the layout uses only R2.
+        super::fastq::validate_sources(
             positions,
             [
                 true,
@@ -80,12 +81,8 @@ impl DemuxArgs {
                 self.index1.is_some(),
                 self.index2.is_some(),
             ],
-        );
-        if missing.is_some() {
-            return Err(invalid(
-                "position refers to a FASTQ input that was not supplied",
-            ));
-        }
+            true,
+        )?;
         let (index, rules) = preset.correction.load_index(&self.index)?;
 
         // A segment ending at the read boundary must be checked per record.

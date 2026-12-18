@@ -2,7 +2,7 @@
 // 1. std
 // ------------------
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,12 +20,13 @@ use super::{
 };
 use crate::{
     chip::{geometry::ChipPatterns, input::Fastqs},
+    io::{external_sort, partition::Partition},
     utils,
 };
 
 const BUCKETS: usize = 128;
 use crate::utils::error::ResultBox;
-type Writer = BufWriter<File>;
+type Writer = BufWriter<Partition>;
 
 /// Existing standalone text partition API.
 pub fn scan(
@@ -77,15 +78,23 @@ fn partition(
     let mut reader = SpotReader::new(chip, rules, selected);
     let mut writers = Vec::new();
 
+    let keep = utils::resources::file_budget();
     for i in 0..BUCKETS {
         writers.push(BufWriter::with_capacity(
             131072,
-            File::create(tmp.join(i.to_string()))?,
+            Partition::create(tmp.join(i.to_string()), i < keep)?,
         ));
     }
 
     let bar = progress::bytes("Partition FASTQ", input.size()?);
-    reader.read(input, &bar, |record| write(&mut writers, record))?;
+    reader.read(input, &bar, |record| {
+        if record.id.is_multiple_of(1 << 20) {
+            // Already buffered bytes must still reach disk even if this is the last row.
+            let pending = writers.iter().map(|w| w.buffer().len() as u64).sum::<u64>();
+            utils::resources::require_space(tmp, pending + 1)?;
+        }
+        write(&mut writers, record)
+    })?;
 
     for mut out in writers {
         out.flush()?;
@@ -165,24 +174,117 @@ impl TileParts {
         0..BUCKETS
     }
 
-    pub(crate) fn group<'a>(
+    /// Preserve the same lexical tile order and stable Y ties on both paths.
+    pub(super) fn visit<'a>(
         &'a self,
-        data: &'a [u8],
-    ) -> ResultBox<BTreeMap<&'a str, Vec<Row<'a>>>> {
+        path: &Path,
+        budget: usize,
+        mut emit: impl FnMut(&'a str, Row<'_>) -> ResultBox<()>,
+    ) -> ResultBox<()> {
+        let stride = PREFIX + self.width;
+        let bytes = usize::try_from(fs::metadata(path)?.len())?;
+        let rows = bytes / stride;
+        // Include grouping capacity and stable sort scratch.
+        if rows <= budget / (stride + 3 * size_of::<Row>()) {
+            let data = fs::read(path)?;
+            fs::remove_file(path)?;
+            for (label, mut group) in self.group(&data)? {
+                if !group.is_sorted_by_key(|r| r.y) {
+                    group.sort_by_key(|r| r.y);
+                }
+                for row in group {
+                    emit(label, row)?;
+                }
+            }
+            return Ok(());
+        }
+        eprintln!("External chip sort: {rows} records, {budget} byte workspace");
+        let file = File::options().read(true).write(true).open(path)?;
+        // The temporary ordinal follows first occurrence, not lexical order.
+        // Rank labels once so comparisons need only two integer fields.
+        let mut ids: Vec<_> = (0..self.labels.len()).collect();
+        ids.sort_unstable_by_key(|&i| &self.labels[i]);
+        let mut ranks = vec![0u32; ids.len()];
+        for (rank, id) in ids.into_iter().enumerate() {
+            ranks[id] = rank as u32;
+        }
+        let key = |row: &[u8]| {
+            let id = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
+            // Invalid ordinals are rejected during decode.
+            (
+                ranks.get(id).copied().unwrap_or(u32::MAX),
+                u32::from_le_bytes(row[8..12].try_into().unwrap()),
+            )
+        };
+        external_sort::stable(file, stride, budget, key, |bytes| {
+            let (label, row) = self.decode(bytes)?;
+            emit(label, row)
+        })?;
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    fn decode<'a>(&self, row: &'a [u8]) -> ResultBox<(&str, Row<'a>)> {
+        let index = u32::from_le_bytes(row[..4].try_into()?) as usize;
+        let label = self.labels.get(index).ok_or("invalid partition tile")?;
+        Ok((
+            label,
+            Row {
+                x: u32::from_le_bytes(row[4..8].try_into()?),
+                y: u32::from_le_bytes(row[8..12].try_into()?),
+                barcode: std::str::from_utf8(&row[PREFIX..])?,
+            },
+        ))
+    }
+
+    fn group<'a>(&self, data: &'a [u8]) -> ResultBox<BTreeMap<&str, Vec<Row<'a>>>> {
         let mut groups = BTreeMap::<&str, Vec<Row<'_>>>::new();
         let rows = data.chunks_exact(PREFIX + self.width);
         if !rows.remainder().is_empty() {
             return Err("incomplete partition row".into());
         }
         for row in rows {
-            let index = u32::from_le_bytes(row[..4].try_into()?) as usize;
-            let label = self.labels.get(index).ok_or("invalid partition tile")?;
-            groups.entry(label).or_default().push(Row {
-                x: u32::from_le_bytes(row[4..8].try_into()?),
-                y: u32::from_le_bytes(row[8..12].try_into()?),
-                barcode: std::str::from_utf8(&row[PREFIX..])?,
-            });
+            let (label, record) = self.decode(row)?;
+            groups.entry(label).or_default().push(record);
         }
         Ok(groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_and_grouped_tile_order_match() {
+        let parts = TileParts {
+            lane: String::new(),
+            count: 4,
+            width: 2,
+            labels: vec!["z".to_owned(), "a".to_owned()],
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bucket");
+        let collect = |budget| {
+            let mut file = File::create(&path).unwrap();
+            for (id, x, y) in [(0u32, 3u32, 2u32), (1, 5, 2), (0, 1, 2), (1, 9, 0)] {
+                for n in [id, x, y] {
+                    file.write_all(&n.to_le_bytes()).unwrap();
+                }
+                file.write_all(b"AN").unwrap();
+            }
+            drop(file);
+            let mut out = Vec::new();
+            parts
+                .visit(&path, budget, |label, row| {
+                    out.push((label.to_string(), row.x));
+                    Ok(())
+                })
+                .unwrap();
+            out
+        };
+        let fast = collect(10000);
+        assert_eq!(collect(24), fast);
+        assert_eq!(fast.iter().map(|p| p.1).collect::<Vec<_>>(), [9, 5, 3, 1]);
     }
 }

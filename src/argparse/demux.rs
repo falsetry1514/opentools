@@ -23,6 +23,16 @@ const OPTIONS: &str = "Filtering, barcode correction and parallelism";
 /// the end. A minus strand reverse-complements bases and reverses quality scores.
 #[derive(Parser, Debug)]
 #[command(name = "demux", next_line_help = true)]
+#[command(after_long_help = r#"Examples
+  opentools demux -1 reads.fq.gz -x barcode.index -o tagged.fq.gz
+
+  # R1 barcode, first 9 bases of R2 as UMI, remaining R2 bases as output
+  opentools preset add library rna --from openst32bc -u read2:+:0-9 --seq1 read2:+:9-end
+  opentools demux -1 sample_R1.fq.gz -2 sample_R2.fq.gz --preset rna \
+    -x sample/barcode.index -o rna.fq.gz --stats stats.tsv
+
+The first example keeps the entire R1. Accepted reads carry CB and, when
+a UMI is defined, UR and UY. Use -p for a second output."#)]
 pub struct DemuxArgs {
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
@@ -36,11 +46,11 @@ pub struct DemuxArgs {
     #[arg(short = '2', long = "read2", value_name = "FASTQ", help_heading = FILES)]
     pub r2: Option<PathBuf>,
 
-    /// I1 FASTQ in R1 order. Required for index1 positions.
+    /// I1 FASTQ in R1 order. Supply only for index1 positions.
     #[arg(short = 'i', long = "index1", alias = "index-read1", value_name = "FASTQ", help_heading = FILES)]
     pub index1: Option<PathBuf>,
 
-    /// I2 FASTQ in R1 order. Required for index2 positions.
+    /// I2 FASTQ in R1 order. Supply only for index2 positions.
     #[arg(short = 'I', long = "index2", alias = "index-read2", value_name = "FASTQ", help_heading = FILES)]
     pub index2: Option<PathBuf>,
 

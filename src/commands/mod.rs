@@ -33,7 +33,7 @@ pub fn execute(command: argparse::Commands) -> Result<(), utils::error::AppError
         BuildChip(args) => args.init()?.run(),
         Demux(args) => args.init()?.run(),
         BuildReference(args) => args.init()?.run(),
-        TilesMatch(args) => crate::tilesmatch::timed("init", || args.init())?.run(),
+        TilesMatch(args) => utils::time::timed("init", || args.init())?.run(),
         BuildIndex(args) => args.init()?.run(),
         CorrectBarcode(args) => args.init()?.run(),
     }

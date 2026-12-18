@@ -23,3 +23,4 @@ pub mod tile_ids;
 pub mod time;
 
 pub(crate) mod progress;
+pub(crate) mod resources;

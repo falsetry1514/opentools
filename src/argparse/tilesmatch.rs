@@ -21,15 +21,24 @@ pub enum ReportMode {
     Full,
 }
 
-/// Find connected tile blocks that match a sample.  A tile is a candidate when
+/// Find connected tile blocks that match a sample.  A tile is a candidate when it has a hit and
 /// `matched / tile_total_barcodes >= --threshold`; candidates are grouped by
 /// 4-neighbour adjacency within one lane/surface, and blocks are ranked by
 /// total matched barcodes, average matched barcodes, average match ratio and
 /// tile count.
 #[derive(Parser, Debug)]
 #[command(name = "tilesmatch")]
-#[command(about = "Find connected tile blocks matching a sample (auto bottom/top face)", long_about = None)]
+#[command(about = "Find and rank connected chip tiles matching a sample", long_about = None)]
 #[command(next_line_help = true)]
+#[command(after_long_help = r#"Examples
+  opentools tilesmatch -I chip -1 sample_R1.fq.gz -o matches.json
+  opentools tilesmatch -I chip -1 sample_R1.fq.gz --full --json
+  opentools tilesmatch -I lane -1 sample.fq.gz --preset openst28bc --tile-list R001C045 --min-block-tiles 1
+
+Supply only reads used for the sample barcode. Each tile scores distinct
+matching chip barcodes divided by all spots on that tile. N is a wildcard
+on either side. All-N sample barcodes are skipped before sampling.
+Review candidates in the JSON before running build-reference."#)]
 pub struct TilesMatchArgs {
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
@@ -47,13 +56,14 @@ pub struct TilesMatchArgs {
 
     /// Chip directory or barcodes.txt.gz with chip.json. Uses tiles.index when
     /// present. Otherwise scans all eligible tiles via Tabix, on every platform.
+    /// Rebuild incompatible indexes with build-tile-index or bypass with --full.
     #[arg(short = 'I', long, required = true)]
     pub(crate) reference: PathBuf,
 
     /// Search only these tile labels or numeric IDs, separated by spaces.
     /// GeneMind accepts R001C045 R001C046 or 1045 1046 (row * 1000 + col).
     /// For a single tile, set --min-block-tiles 1 to allow a one-tile candidate.
-    /// All requested tiles must exist. Omit to consider the indexed tiles.
+    /// All requested tiles must exist. Omit to consider all tiles.
     #[arg(long, value_delimiter = ' ', num_args = 1..)]
     pub(crate) tile_list: Option<Vec<String>>,
 
@@ -62,12 +72,12 @@ pub struct TilesMatchArgs {
     pub(crate) full: bool,
 
     /// Stop sampling after this many distinct library barcodes (default 10000). Set 0 to read
-    /// all barcodes.
+    /// all usable barcodes. All-N samples are rejected.
     #[arg(short, long)]
     pub(crate) num_barcode: Option<usize>,
 
     /// Minimum matched / total barcode ratio on one tile. Default 0.00001, calibrated for
-    /// 10000 sampled barcodes.
+    /// 10000 sampled barcodes. Even at zero, each tile needs at least one hit.
     #[arg(short = 'M', long)]
     pub(crate) threshold: Option<f64>,
 

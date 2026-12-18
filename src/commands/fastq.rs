@@ -14,34 +14,35 @@ use std::path::PathBuf;
 use crate::argparse::fastq::FastqArgs;
 use crate::utils::{error::AppError, position::Position};
 
-pub(super) fn sources<'a>(
+pub(super) fn validate_sources<'a>(
     positions: impl IntoIterator<Item = &'a Position>,
     present: [bool; 4],
-) -> ([bool; 4], Option<usize>) {
-    let mut used = [false; 4];
+    require_r1: bool,
+) -> Result<(), AppError> {
+    let mut used = [require_r1, false, false, false];
     for pos in positions {
         used[pos.source(0, 1, 2, 3)] = true;
     }
-    let missing = (0..4).find(|&i| used[i] && !present[i]);
-    (used, missing)
+    let names = ["read1", "read2", "index1", "index2"];
+    for (i, name) in names.iter().enumerate() {
+        if used[i] && !present[i] {
+            return Err(AppError::InvalidInput(format!(
+                "missing FASTQ for --{name}"
+            )));
+        }
+    }
+    for (i, name) in names.iter().enumerate() {
+        if !used[i] && present[i] {
+            return Err(AppError::InvalidInput(format!("unused FASTQ --{name}")));
+        }
+    }
+    Ok(())
 }
 
 impl FastqArgs {
     pub(super) fn paths(self, positions: &[Position]) -> Result<[Option<PathBuf>; 4], AppError> {
         let paths = [self.read1, self.read2, self.index1, self.index2];
-        let (used, missing) = sources(positions, paths.each_ref().map(Option::is_some));
-        let names = ["read1", "read2", "index1", "index2"];
-        if let Some(i) = missing {
-            let name = names[i];
-            return Err(AppError::InvalidInput(format!(
-                "missing FASTQ for --{name}"
-            )));
-        }
-        for (i, name) in names.iter().enumerate() {
-            if !used[i] && paths[i].is_some() {
-                return Err(AppError::InvalidInput(format!("unused FASTQ --{name}")));
-            }
-        }
+        validate_sources(positions, paths.each_ref().map(Option::is_some), false)?;
         Ok(paths)
     }
 }

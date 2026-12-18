@@ -13,12 +13,13 @@ use rayon::prelude::*;
 // ------------------
 use super::{
     ResultBox,
-    regions::Score,
     scanner::{Scanner, TileScanner},
-    timed,
 };
-use crate::chip::{geometry::Tile, table::ChipReader};
-use crate::utils::progress;
+use crate::chip::{
+    geometry::Tile,
+    table::{ChipReader, TileCounts},
+};
+use crate::utils::{progress, time::timed};
 
 pub(crate) struct TileSearch {
     pool: rayon::ThreadPool,
@@ -45,21 +46,21 @@ impl TileSearch {
             quiet,
         })
     }
-    pub(crate) fn score_tiles(&mut self, tiles: Vec<Tile>) -> ResultBox<Vec<Score>> {
-        let mut scores = tiles
+    pub(crate) fn count_tiles(&mut self, tiles: Vec<Tile>) -> ResultBox<Vec<TileCounts>> {
+        let mut counts = tiles
             .into_iter()
-            .map(|tile| Score {
+            .map(|tile| TileCounts {
                 tile,
                 matched: 0,
                 total: 0,
             })
             .collect::<Vec<_>>();
         let label = "Scan tiles";
-        let count = scores.len();
+        let count = counts.len();
         let bar = progress::search(label, count, self.quiet);
         let scanner = &self.scanner;
         {
-            let jobs = Mutex::new(scores.iter_mut());
+            let jobs = Mutex::new(counts.iter_mut());
             let n = self.workers.len().min(count);
             let result = timed(label, || {
                 self.pool.install(|| {
@@ -67,9 +68,9 @@ impl TileSearch {
                         .par_iter_mut()
                         .try_for_each(|worker| -> Result<(), String> {
                             loop {
-                                // Pop one job under the lock. All I/O and scoring is independent.
+                                // Pop one job under the lock. All I/O and counting is independent.
                                 let job = jobs.lock().map_err(|e| e.to_string())?.next();
-                                let Some(score) = job else { return Ok(()) };
+                                let Some(job) = job else { return Ok(()) };
                                 let worker = match worker {
                                     Some(w) => w,
                                     None => worker.insert(
@@ -77,8 +78,8 @@ impl TileSearch {
                                             .map_err(|e| e.to_string())?,
                                     ),
                                 };
-                                (score.matched, score.total) = worker
-                                    .score(&score.tile.id, &scanner.matcher, scanner.width)
+                                (job.matched, job.total) = worker
+                                    .count(&job.tile.id, &scanner.matcher, scanner.width)
                                     .map_err(|e| e.to_string())?;
                                 bar.inc(1);
                             }
@@ -88,6 +89,6 @@ impl TileSearch {
             bar.finish();
             result?;
         }
-        Ok(scores)
+        Ok(counts)
     }
 }

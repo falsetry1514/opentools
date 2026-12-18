@@ -17,7 +17,13 @@ pub(super) fn edit(path: &Path, name: &str) -> Result<()> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|s| !s.trim().is_empty()))
-        .ok_or_else(|| invalid("set VISUAL or EDITOR"))?;
+        .or_else(|| {
+            ["/usr/bin/nano", "/usr/bin/vi", "/bin/vi"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+                .map(String::from)
+        })
+        .ok_or_else(|| invalid("no text editor found; edit the preset TOML directly"))?;
     let original = fs::read_to_string(path)?;
     let kind = Document::parse(original.clone(), None)?.kind;
     let tmp = path.with_extension(format!("{}.edit", std::process::id()));

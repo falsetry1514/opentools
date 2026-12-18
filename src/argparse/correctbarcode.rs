@@ -18,6 +18,13 @@ use clap::Parser;
 #[command(name = "correctbarcode")]
 #[command(about = "Correct barcodes using a prebuilt index with a correction preset", long_about = None)]
 #[command(next_line_help = true)]
+#[command(after_long_help = r#"Examples
+  opentools correctbarcode --index barcode.index -i queries.txt -o corrected.tsv
+  opentools correctbarcode --index barcode.index --no-header < queries.txt
+
+Each query produces a TSV row in input order. S4>T means base 4 becomes T.
+With the default substitution rule, query N counts as one mismatch on
+concrete indexes and acts as a wildcard on N-aware indexes."#)]
 pub struct CorrectBarcodeArgs {
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
@@ -35,7 +42,8 @@ pub struct CorrectBarcodeArgs {
 
     /// New TSV file or stdout (-). One row per parsed query in input order.
     /// Files are removed on processing errors. Stdout may contain earlier batches on failure.
-    /// Columns: barcode, match (* if rejected), edit (=, S/I/D<position>><base>, A for ambiguous, X for no match).
+    /// Columns are barcode, match (* if rejected) and edit. Edit codes are = for exact,
+    /// S/I/D for substitution, insertion or deletion, A for ambiguous and X for no match.
     #[arg(short = 'o', long)]
     pub(crate) output: Option<String>,
 

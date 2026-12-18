@@ -17,6 +17,16 @@ use clap::Args;
 
 #[derive(Args, Debug)]
 #[command(next_line_help = true)]
+#[command(after_long_help = r#"Examples
+  opentools build-chip --chip-preset illumina-s4 -1 chip.fq.gz -o chip
+  opentools build-chip --chip-preset genemind --preset openst28bc -1 lane.fq.gz -o lane
+  opentools build-chip --chip-preset illumina-s4 --bcl Run01 -o chip_bcl
+
+The default library reads R1 bases [0,32) in reverse complement.
+Use FASTQ files, one lane per GeneMind build. For split barcodes, supply
+all reads used by the chip layout in the library preset (2-64 bp total).
+Use the same library preset for tilesmatch. Keep chip.json,
+barcodes.txt.gz and its .tbi together."#)]
 pub struct BuildChipArgs {
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.
@@ -37,7 +47,7 @@ pub struct BuildChipArgs {
     #[arg(short, long)]
     pub output: PathBuf,
 
-    /// Only include these lane/tile IDs, e.g. 1_1101 11102.
+    /// S4 only. Include these lane/tile IDs, e.g. 1_1101 11102.
     #[arg(long, num_args=1.., value_delimiter=' ', help_heading="Illumina S4")]
     pub tile_list: Option<Vec<String>>,
     /// BGZF compression workers.

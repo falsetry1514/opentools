@@ -26,28 +26,6 @@ pub(crate) struct Region {
 }
 
 impl ChipTable {
-    pub(crate) fn tile_ids(&self, labels: &[String]) -> ResultBox<Vec<u32>> {
-        let manifest = &self.info;
-        let names: BTreeMap<_, _> = manifest
-            .tiles
-            .iter()
-            .map(|(id, tile)| (tile.name.as_str(), id))
-            .collect();
-        let mut selected = Vec::new();
-        for label in labels {
-            let id = names
-                .get(label.as_str())
-                .map_or(label.as_str(), |id| id.as_str());
-            selected.push(
-                id.parse::<u32>()
-                    .map_err(|_| format!("unknown tile {label}"))?,
-            );
-        }
-        selected.sort_unstable();
-        selected.dedup();
-        Ok(selected)
-    }
-
     pub(crate) fn region(&self, ids: &[u32]) -> ResultBox<Region> {
         let manifest = &self.info;
         let chip = &self.chip;

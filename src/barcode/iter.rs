@@ -175,26 +175,6 @@ impl<'a, R: Read> BarcodesIter<'a, R> {
     pub fn extract_sample_barcodes(self, capacity: usize) -> Result<HashSet<String>, AppError> {
         self.sample_keys(capacity).map(|(keys, _)| keys)
     }
-
-    pub(crate) fn sample_keys(
-        mut self,
-        limit: usize,
-    ) -> Result<(HashSet<String>, usize), AppError> {
-        let mut width = 0;
-        let mut keys = HashSet::new();
-        let mut buf = [0; 64];
-        while let Some(read) = self.next_read()? {
-            let barcode = read.barcode(&mut width, &mut buf)?;
-            let key = std::str::from_utf8(barcode).expect("validated nucleotide alphabet");
-            if !keys.contains(key) {
-                keys.insert(key.to_owned());
-            }
-            if keys.len() == limit {
-                break;
-            }
-        }
-        Ok((keys, width))
-    }
 }
 
 impl<'a, R: Read> Iterator for BarcodesIter<'a, R> {

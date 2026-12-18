@@ -11,7 +11,7 @@ use std::sync::Arc;
 // 2. external crates
 // ------------------
 use parquet::basic::{Compression, ZstdLevel};
-use parquet::data_type::{ByteArrayType, DoubleType, Int32Type, Int64Type};
+use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type};
 use parquet::file::metadata::KeyValue;
 use parquet::file::{properties::WriterProperties, writer::SerializedFileWriter};
 use parquet::schema::parser::parse_message_type;
@@ -20,7 +20,7 @@ use serde_json::Value;
 // ------------------
 // 3. inner crate
 // ------------------
-use super::{Reference, ResultBox, coordinates::Row};
+use super::{Reference, ResultBox, codec, coordinates::Row};
 
 const SCHEMA: &str = "message coordinates {
  required int64 spot_id (UINT_64);
@@ -71,7 +71,23 @@ impl Reference {
         }
         column!(Int64Type, r, r.spot as i64);
         column!(Int32Type, r, r.id as i32);
-        column!(ByteArrayType, r, r.barcode.clone());
+        // Limit decoded ASCII storage to one Parquet batch.
+        {
+            let mut col = group.next_column()?.ok_or("missing Parquet column")?;
+            for chunk in rows.chunks(16384) {
+                let mut ascii = vec![0; chunk.len() * self.width];
+                for (row, out) in chunk.iter().zip(ascii.chunks_exact_mut(self.width)) {
+                    codec::decode(row.barcode, out)?;
+                }
+                let data = ByteArray::from(ascii);
+                let values: Vec<_> = (0..chunk.len())
+                    .map(|i| data.slice(i * self.width, self.width))
+                    .collect();
+                col.typed::<ByteArrayType>()
+                    .write_batch(&values, None, None)?;
+            }
+            col.close()?;
+        }
         column!(DoubleType, r, self.calibration.micrometers(0, r.gx));
         column!(DoubleType, r, self.calibration.micrometers(1, r.gy));
         column!(Int32Type, r, r.n);

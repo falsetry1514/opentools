@@ -28,6 +28,17 @@ pub(crate) fn finish(out: &mut BufWriter<File>) -> io::Result<()> {
     out.get_ref().sync_all()
 }
 
+pub(crate) fn write_u16s(out: &mut impl Write, words: &[u16]) -> io::Result<()> {
+    let mut bytes = [0u8; 16384];
+    for chunk in words.chunks(bytes.len() / 2) {
+        for (word, dst) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        out.write_all(&bytes[..chunk.len() * 2])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn write_words(
     out: &mut impl Write,
     words: impl Iterator<Item = u32>,

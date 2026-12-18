@@ -46,7 +46,6 @@ pub(super) struct Layout {
     // Separate arithmetic blocks keep a 64-base barcode within two u128s.
     low: [usize; 5],
     pub shards: usize,
-    pub legacy: bool,
 }
 
 fn bits(n: usize, radix: u128) -> usize {
@@ -58,12 +57,7 @@ fn bits(n: usize, radix: u128) -> usize {
 }
 
 impl Layout {
-    pub fn new(width: usize, params: Option<Parameters>, spots: u64) -> Self {
-        let p = params.unwrap_or(Parameters {
-            prefix: 14,
-            window: 10,
-            tile_bits: 12,
-        });
+    pub fn new(width: usize, p: Parameters, spots: u64) -> Self {
         let main = 1 << (2 * p.prefix);
         let windows = 1 << (2 * p.window);
         let mut sizes = [0; 5];
@@ -76,10 +70,6 @@ impl Layout {
             };
             low[i] = (bits(n.min(32), radix) + p.tile_bits).div_ceil(8);
             sizes[i] = low[i] + bits(n.saturating_sub(32), radix).div_ceil(8);
-        }
-        if params.is_none() {
-            sizes = [6, 8, 8, 8, 11];
-            low = sizes;
         }
         // Roughly 100M input rows per main scratch file. Tiny chips use one.
         let shards = spots
@@ -95,7 +85,6 @@ impl Layout {
             sizes,
             low,
             shards,
-            legacy: params.is_none(),
         }
     }
 
@@ -224,11 +213,6 @@ impl Layout {
             width: self.width,
             low: self.low[class],
             tile_bits: self.params.tile_bits,
-            legacy_pad: if class == 0 && self.legacy {
-                32usize.saturating_sub(self.width)
-            } else {
-                0
-            },
         }
     }
 }
@@ -240,7 +224,6 @@ pub(super) struct Decoder {
     width: usize,
     low: usize,
     tile_bits: usize,
-    legacy_pad: usize,
 }
 
 impl Decoder {
@@ -251,7 +234,6 @@ impl Decoder {
         let tile = (value & ((1 << self.tile_bits) - 1)) as usize;
         value >>= self.tile_bits;
         if self.class == 0 {
-            value >>= 2 * self.legacy_pad;
             for (j, i) in (self.seed.end..self.width).rev().enumerate() {
                 if j == 32 {
                     value = unpack(a)
@@ -311,7 +293,7 @@ mod tests {
                 (1 << 30, 1 << 20),
             ] {
                 let p = Parameters::choose(width, spots, tiles);
-                let layout = Layout::new(width, Some(p), spots);
+                let layout = Layout::new(width, p, spots);
                 for step in 0..6 {
                     let mut seq = vec![b'T'; width];
                     if step == 5 {

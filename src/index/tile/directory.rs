@@ -20,8 +20,7 @@ use crate::barcode::membership::NMatcher;
 pub(super) struct Directory {
     layout: Layout,
     data: Vec<u8>,
-    start: u64,
-    end: u64,
+    pub(super) payload: super::blocks::Payload,
 }
 
 impl Directory {
@@ -49,8 +48,7 @@ impl Directory {
         Ok(Self {
             layout,
             data,
-            start,
-            end,
+            payload: super::blocks::Payload::new(start, end - start)?,
         })
     }
 
@@ -60,14 +58,14 @@ impl Directory {
         mut handle: impl FnMut(Span) -> ResultBox<()>,
     ) -> ResultBox<()> {
         let mut key = 0u32;
-        let mut p = self.start;
+        let mut p = 0u64;
         let mut input = self.data.as_slice();
         while let Some(count) =
             crate::index::directory::next_bin(&mut input, &mut key, self.layout.tail + 1)?
         {
             let class = self.layout.class(key);
             let size = self.layout.sizes[class] as u64;
-            if count > (self.end - p) / size {
+            if count > (self.payload.len - p) / size {
                 return Err("truncated tile bin".into());
             }
             if selection.contains(key) {
@@ -88,7 +86,7 @@ impl Directory {
             }
             key += 1;
         }
-        if key != self.layout.tail + 1 || p != self.end {
+        if key != self.layout.tail + 1 || p != self.payload.len {
             return Err("inconsistent tiles.index extent".into());
         }
         Ok(())

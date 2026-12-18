@@ -41,7 +41,7 @@ impl TileScanner {
     pub(super) fn open(path: &Path) -> ResultBox<Self> {
         Ok(Self::new(ChipReader::open(path)?))
     }
-    pub(super) fn score(
+    pub(super) fn count(
         &mut self,
         tile: &str,
         matcher: &NMatcher,

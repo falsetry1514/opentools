@@ -1,7 +1,7 @@
 // ------------------
 // 1. std
 // ------------------
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, io::Read, path::PathBuf};
 
 // ------------------
 // 2. external crates
@@ -13,10 +13,42 @@ use seq_io::fastq::Record;
 // ------------------
 use crate::{
     barcode::iter::BarcodesIter,
-    utils::{fastq_iter, position::Position},
+    utils::{
+        error::{AppError, ResultBox},
+        fastq_iter,
+        position::Position,
+    },
 };
 
-use crate::utils::error::ResultBox;
+/// Both input paths validate the width before filtering. Zero means unlimited.
+fn insert_and_check_limit(keys: &mut HashSet<String>, bases: &[u8], limit: usize) -> bool {
+    if bases.iter().all(|&b| b == b'N') {
+        return false;
+    }
+    let key = std::str::from_utf8(bases).expect("validated nucleotide alphabet");
+    if !keys.contains(key) {
+        keys.insert(key.to_owned());
+    }
+    limit != 0 && keys.len() == limit
+}
+impl<R: Read> BarcodesIter<'_, R> {
+    pub(crate) fn sample_keys(
+        mut self,
+        limit: usize,
+    ) -> Result<(HashSet<String>, usize), AppError> {
+        let mut width = 0;
+        let mut keys = HashSet::new();
+        let mut buf = [0; 64];
+        while let Some(read) = self.next_read()? {
+            let barcode = read.barcode(&mut width, &mut buf)?;
+            if insert_and_check_limit(&mut keys, barcode, limit) {
+                break;
+            }
+        }
+        Ok((keys, width))
+    }
+}
+
 pub(crate) fn sample(
     paths: &[Option<PathBuf>; 4],
     positions: &[Position],
@@ -59,13 +91,25 @@ fn sample_fragments(
             return Err(format!("Mixed barcode widths: expected {width}, got {used}").into());
         }
         width = used;
-        let key = std::str::from_utf8(&buffer[..used])?;
-        if !keys.contains(key) {
-            keys.insert(key.to_owned());
-        }
-        if keys.len() == limit {
+        if insert_and_check_limit(&mut keys, &buffer[..used], limit) {
             break;
         }
     }
     Ok((keys, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_distinct_informative_keys_consume_the_limit() {
+        let mut keys = HashSet::new();
+        for key in [b"NN", b"AN", b"AN"] {
+            assert!(!insert_and_check_limit(&mut keys, key, 2));
+        }
+        assert!(insert_and_check_limit(&mut keys, b"AA", 2));
+        assert_eq!(keys.len(), 2);
+        assert!(!insert_and_check_limit(&mut keys, b"TT", 0));
+        assert_eq!(keys.len(), 3);
+    }
 }

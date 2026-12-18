@@ -2,7 +2,10 @@
 
 ## Tile matching
 
-Sample segments are oriented and concatenated in preset order. A tile scores
+Sample segments are oriented and concatenated in preset order. Skip all-N
+barcodes before collecting distinct samples (default 10,000, `-n 0` for all).
+A passing tile must have at least one hit and a ratio at or above
+`--threshold` (default 0.00001). A tile scores
 one hit per distinct matching chip barcode divided by the total number of
 records in the tile. N on either side acts as a wildcard. Correction presets
 do not change tile matching. A full scan can be requested with `--full`.

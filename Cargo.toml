@@ -1,6 +1,6 @@
 [package]
 name = "opentools"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 authors = ["Falsetry <falsetryczz@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/falsetry1514/opentools"
@@ -15,6 +15,8 @@ default = ["legacy-cli"]
 legacy-cli = []
 
 [dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
 uuid = {version="1",features=["v4"]}
 serde = {version="1", features=["derive"]}

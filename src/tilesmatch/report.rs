@@ -1,7 +1,7 @@
 // ------------------
 // 1. std
 // ------------------
-use std::{collections::BTreeMap, fs::File, io::Write};
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
 
 // ------------------
 // 2. external crates
@@ -13,10 +13,13 @@ use serde_json::json;
 // ------------------
 use super::{
     ResultBox,
-    regions::{Block, Score},
+    regions::{Block, ratio},
 };
-use crate::{argparse::tilesmatch::ReportMode, chip::table::ChipTable, utils::position::Position};
-use std::path::PathBuf;
+use crate::{
+    argparse::tilesmatch::ReportMode,
+    chip::table::{ChipTable, TileCounts},
+    utils::position::Position,
+};
 
 pub(crate) struct TilesMatchReport {
     pub output: Option<PathBuf>,
@@ -31,7 +34,7 @@ impl TilesMatchReport {
         fastq: &[Option<PathBuf>; 4],
         positions: &[Position],
         sampled: usize,
-        scores: &[Score],
+        scores: &[TileCounts],
         regions: &[Block<'_>],
     ) -> ResultBox<()> {
         let result = if self.output.is_some() || self.json {
@@ -62,7 +65,7 @@ impl TilesMatchReport {
                         "geometry": score.tile,
                         "matched": score.matched,
                         "total": score.total,
-                        "ratio": score.ratio(),
+                        "ratio": ratio(score),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -95,14 +98,20 @@ impl TilesMatchReport {
             None
         };
         if let Some(path) = &self.output {
-            let out = File::create_new(path)?;
-            let mut out = std::io::BufWriter::new(out);
+            let mut files = crate::io::output::Outputs::default();
+            let mut out = files.create(path)?;
             serde_json::to_writer_pretty(&mut out, &result)?;
             writeln!(out)?;
             out.flush()?;
+            drop(out);
+            files.commit()?;
         }
 
-        if self.output.is_some() && std::env::var_os("OPENTOOLS_PROGRESS_STDOUT").is_some() {
+        if !self.json
+            && !self.quiet
+            && self.output.is_some()
+            && std::env::var_os("OPENTOOLS_PROGRESS_STDOUT").is_some()
+        {
             return Ok(());
         }
         if self.json {
@@ -153,7 +162,7 @@ impl TilesMatchReport {
                             s.tile.id,
                             s.total,
                             s.matched,
-                            s.ratio()
+                            ratio(s)
                         );
                     }
                 }

@@ -2,10 +2,8 @@
 // 1. std
 // ------------------
 use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -19,22 +17,7 @@ use rayon::prelude::*;
 // ------------------
 use super::{ResultBox, writer::IndexWriter};
 
-struct Run<const N: usize> {
-    input: BufReader<File>,
-    left: usize,
-}
-
-impl<const N: usize> Run<N> {
-    fn pop(&mut self) -> std::io::Result<Option<[u8; N]>> {
-        if self.left == 0 {
-            return Ok(None);
-        }
-        let mut row = [0; N];
-        self.input.read_exact(&mut row)?;
-        self.left -= 1;
-        Ok(Some(row))
-    }
-}
+use crate::io::external_sort;
 
 // A skewed prefix need not fit in memory. Reuse the scratch partition
 // itself for sorted runs, then k-way merge them across run boundaries.
@@ -45,49 +28,36 @@ pub(super) fn emit<const N: usize>(
     out: &mut IndexWriter<N>,
 ) -> ResultBox<()> {
     let mut input = File::options().read(true).write(true).open(path)?;
-    let bytes = input.metadata()?.len();
-    if bytes % N as u64 != 0 {
-        return Err("truncated sort partition".into());
-    }
-    let total = usize::try_from(bytes / N as u64)?;
-    let mut runs = Vec::new();
-    for first in (0..total).step_by(limit) {
-        let len = limit.min(total - first);
+    let total = external_sort::records(&input, N)?;
+    let read_sorted = |input: &mut File, len: usize, buffer: &mut Vec<[u8; N]>| -> ResultBox<()> {
         if len > buffer.capacity() {
             buffer.reserve_exact(len - buffer.len());
         }
         buffer.resize(len, [0; N]);
         input.read_exact(buffer.as_flattened_mut())?;
         buffer.par_sort_unstable();
-        if total <= limit {
-            for &row in buffer.iter() {
-                out.push(row)?
-            }
-            return Ok(());
+        Ok(())
+    };
+    if total <= limit {
+        read_sorted(&mut input, total, buffer)?;
+        for &row in buffer.iter() {
+            out.push(row)?;
         }
-        let offset = first as u64 * N as u64;
-        input.seek(SeekFrom::Start(offset))?;
-        input.write_all(buffer.as_flattened())?;
-        let mut reader = File::open(path)?;
-        reader.seek(SeekFrom::Start(offset))?;
-        runs.push(Run {
-            input: BufReader::with_capacity(1 << 18, reader),
-            left: len,
-        });
+        return Ok(());
     }
-    let mut heap = BinaryHeap::new();
-    for (i, r) in runs.iter_mut().enumerate() {
-        if let Some(row) = r.pop()? {
-            heap.push(Reverse((row, i)))
-        }
-    }
-    while let Some(Reverse((row, i))) = heap.pop() {
-        out.push(row)?;
-        if let Some(next) = runs[i].pop()? {
-            heap.push(Reverse((next, i)))
-        }
-    }
-    Ok(())
+    external_sort::merge(
+        input,
+        N,
+        limit,
+        |f, n| {
+            read_sorted(f, n, buffer)?;
+            f.seek(SeekFrom::Current(-((n * N) as i64)))?;
+            f.write_all(buffer.as_flattened())?;
+            Ok(())
+        },
+        |row| <[u8; N]>::try_from(row).expect("fixed-width index record"),
+        |row| out.push(row.try_into()?),
+    )
 }
 
 #[cfg(test)]
@@ -111,7 +81,7 @@ mod tests {
         ));
         fs::create_dir(&d).unwrap();
         let p = d.join("part");
-        let params = Some(codec::Parameters::choose(4, 5, 2));
+        let params = codec::Parameters::choose(4, 5, 2);
         let layout = codec::Layout::new(4, params, 5);
         let records = [
             layout.encode::<12>(b"TTTT", 1),

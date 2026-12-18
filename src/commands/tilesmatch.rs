@@ -14,17 +14,13 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::{
     argparse::tilesmatch::{ReportMode, TilesMatchArgs},
     barcode::{membership::NMatcher, sample::sample},
-    chip::table::{ChipReader, ChipTable},
+    chip::table::{ChipReader, ChipTable, TileCounts},
+    index::tile as tile_index,
     preset::Preset,
-    tile_index,
     tilesmatch::{
-        ResultBox,
-        regions::{Score, blocks},
-        report::TilesMatchReport,
-        scanner::Scanner,
-        search::TileSearch,
-        timed,
+        ResultBox, regions::blocks, report::TilesMatchReport, scanner::Scanner, search::TileSearch,
     },
+    utils::time::timed,
     utils::{cores::resolve_cores, error::AppError, position::Position},
 };
 
@@ -103,18 +99,21 @@ impl InitTilesMatchArgs {
         let (keys, width) = timed("sample", || {
             sample(&self.fastq, &self.positions, self.limit)
         })?;
+        if keys.is_empty() {
+            return Err("no usable sample barcodes (empty input or all N)".into());
+        }
         if self.table.info.barcode_length != width {
             return Err("sample barcode width differs from chip".into());
         }
         let sampled = keys.len();
         let matcher = timed("matcher", || NMatcher::from_barcodes(&keys))?;
-        let scores = if !self.full && tile_index::path(&self.table).try_exists()? {
-            tile_index::scores(
+        let counts = if !self.full && tile_index::path(&self.table).try_exists()? {
+            tile_index::lookup(
                 &self.table,
                 &keys,
                 &matcher,
                 self.threads,
-                self.report.quiet,
+                self.report.quiet || self.report.json,
                 self.requested.as_ref(),
             )?
         } else {
@@ -126,19 +125,19 @@ impl InitTilesMatchArgs {
             };
             self.scan(scanner)?
         };
-        let regions = timed("blocks", || blocks(&scores, self.threshold, self.minimum));
+        let regions = timed("blocks", || blocks(&counts, self.threshold, self.minimum));
         timed("report", || {
             self.report.write(
                 &self.table,
                 &self.fastq,
                 &self.positions,
                 sampled,
-                &scores,
+                &counts,
                 &regions,
             )
         })
     }
-    fn scan(&self, scanner: Scanner) -> ResultBox<Vec<Score>> {
+    fn scan(&self, scanner: Scanner) -> ResultBox<Vec<TileCounts>> {
         let (reader, tiles) = timed("select_tiles", || -> ResultBox<_> {
             let mut reader = ChipReader::open(&self.table.path)?;
             let tiles = self
@@ -151,10 +150,16 @@ impl InitTilesMatchArgs {
             TileSearch::new(
                 reader,
                 scanner,
-                self.threads.min(tiles.len()),
-                self.report.quiet,
+                crate::utils::resources::scan_workers(self.threads.min(tiles.len())),
+                self.report.quiet || self.report.json,
             )
         })?;
-        search.score_tiles(tiles)
+        let counts = search.count_tiles(tiles)?;
+        for count in &counts {
+            self.table
+                .info
+                .check_tile_reads(count.tile.tile_id, count.total)?;
+        }
+        Ok(counts)
     }
 }

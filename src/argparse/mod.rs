@@ -1,3 +1,5 @@
+#![doc = include_str!("../../docs/CLI.md")]
+
 // ------------------
 // 1. std
 // ------------------
@@ -32,8 +34,11 @@ pub use preset::PresetAction;
 #[derive(Parser)]
 #[command(name = "opentools")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
-#[command(about = "OpenST toolbox", long_about = None)]
+#[command(about = "Match spatial barcodes to chip regions, export coordinates and tag FASTQ reads", long_about = None)]
 #[command(next_line_help = true)]
+#[command(
+    after_long_help = "Start with opentools build-chip --help for chip reads or opentools build-index --help for a whitelist."
+)]
 #[cfg_attr(feature = "legacy-cli", command(defer(legacy::attach)))]
 pub struct Cli {
     #[command(subcommand)]
@@ -47,6 +52,14 @@ pub struct Cli {
 pub enum Commands {
     /// Create, derive, edit, import and export chip or library presets.
     #[command(subcommand)]
+    #[command(after_long_help = r#"Examples
+  opentools preset list
+  opentools preset show openst32bc
+  opentools preset export openst32bc -o layout.toml
+  opentools preset add library rna --from openst32bc -u read2:+:0-9 --seq1 read2:+:9-end
+
+Use --chip-preset for hardware and --preset for library layout and correction.
+Built-ins are read-only. Use --from to create a named copy."#)]
     Preset(PresetAction),
     /// Build an indexed chip with raw coordinates for Illumina S4, GeneMind or Custom.
     #[command(name = "build-chip")]

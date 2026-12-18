@@ -48,73 +48,57 @@ impl<T: Write> Write for Checked<T> {
 }
 impl BarcodeIndex {
     pub fn save(&self, path: &Path) -> Result<(), AppError> {
-        let mut file = File::create_new(path)?;
-        let result = (|| -> Result<(), AppError> {
-            file.write_all(V6)?;
-            let mut out =
-                BufWriter::with_capacity(1 << 20, Checked(file, crc32fast::Hasher::new()));
-            for v in [self.l(), self.prefix_len(), self.len()] {
-                out.write_all(&(v as u32).to_le_bytes())?;
-            }
-            let flags = match &self.backend {
-                Backend::Dense(d) => [0, self.n_aware as u8, 0, d.powers[1] as u8],
-                Backend::Adaptive(a) => [
-                    if matches!(a.main, Main::Direct(_)) {
-                        1
-                    } else {
-                        2
-                    },
-                    self.n_aware as u8,
-                    a.aux.is_some() as u8,
-                    0,
-                ],
-            };
-            out.write_all(&flags)?;
-            match &self.backend {
-                Backend::Adaptive(a) => a.write(&mut out)?,
-                Backend::Dense(dense) => {
-                    for half in &dense.halves {
-                        write_words(&mut out, half.offsets.iter().copied())?;
-                        match &half.entries {
-                            Entries::Short2(v) => out.write_all(v.as_flattened())?,
-                            Entries::Medium2(v) => {
-                                for chunk in v.as_flattened().chunks(8192) {
-                                    let mut bytes = [0u8; 16384];
-                                    for (word, dst) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
-                                        dst.copy_from_slice(&word.to_le_bytes());
-                                    }
-                                    out.write_all(&bytes[..chunk.len() * 2])?;
-                                }
-                            }
-                            Entries::Long2(v) => {
-                                write_words(&mut out, v.as_flattened().iter().copied())?
-                            }
-                            Entries::Short(v) => out.write_all(v.as_flattened())?,
-                            Entries::Medium(v) => {
-                                for chunk in v.as_flattened().chunks(8192) {
-                                    let mut bytes = [0u8; 16384];
-                                    for (word, dst) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
-                                        dst.copy_from_slice(&word.to_le_bytes());
-                                    }
-                                    out.write_all(&bytes[..chunk.len() * 2])?;
-                                }
-                            }
-                            Entries::Long(v) => {
-                                write_words(&mut out, v.as_flattened().iter().copied())?
-                            }
+        let mut outputs = crate::io::output::Outputs::default();
+        let file = outputs.create_file(path)?;
+        self.write_to(file)?;
+        outputs.commit()?;
+        Ok(())
+    }
+
+    fn write_to(&self, mut file: File) -> Result<(), AppError> {
+        file.write_all(V6)?;
+        let mut out = BufWriter::with_capacity(1 << 20, Checked(file, crc32fast::Hasher::new()));
+        for v in [self.l(), self.prefix_len(), self.len()] {
+            out.write_all(&(v as u32).to_le_bytes())?;
+        }
+        let flags = match &self.backend {
+            Backend::Dense(d) => [0, self.n_aware as u8, 0, d.powers[1] as u8],
+            Backend::Adaptive(a) => [
+                if matches!(a.main, Main::Direct(_)) {
+                    1
+                } else {
+                    2
+                },
+                self.n_aware as u8,
+                a.aux.is_some() as u8,
+                0,
+            ],
+        };
+        out.write_all(&flags)?;
+        match &self.backend {
+            Backend::Adaptive(a) => a.write(&mut out)?,
+            Backend::Dense(dense) => {
+                for half in &dense.halves {
+                    write_words(&mut out, half.offsets.iter().copied())?;
+                    match &half.entries {
+                        Entries::Short2(v) => out.write_all(v.as_flattened())?,
+                        Entries::Medium2(v) => storage::write_u16s(&mut out, v.as_flattened())?,
+                        Entries::Long2(v) => {
+                            write_words(&mut out, v.as_flattened().iter().copied())?
+                        }
+                        Entries::Short(v) => out.write_all(v.as_flattened())?,
+                        Entries::Medium(v) => storage::write_u16s(&mut out, v.as_flattened())?,
+                        Entries::Long(v) => {
+                            write_words(&mut out, v.as_flattened().iter().copied())?
                         }
                     }
                 }
             }
-            let Checked(mut file, hash) = out.into_inner().map_err(|e| e.into_error())?;
-            file.write_all(&hash.finalize().to_le_bytes())?;
-            file.sync_all()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(path);
         }
-        result
+        let Checked(mut file, hash) = out.into_inner().map_err(|e| e.into_error())?;
+        file.write_all(&hash.finalize().to_le_bytes())?;
+        file.sync_all()?;
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<Self, AppError> {
@@ -304,6 +288,18 @@ mod tests {
                 matches!(BarcodeIndex::load(&path),Err(AppError::CommandError(m)) if m.contains("Rebuild"))
             );
         }
+    }
+
+    #[test]
+    fn save_does_not_replace_existing_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("barcode.index");
+        std::fs::write(&path, b"existing").unwrap();
+        let rows = Whitelist::from_ascii(&["ACGTTGCA"]).unwrap();
+        let index = BarcodeIndex::build(rows, 2).unwrap();
+        assert!(index.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 
     #[test]

@@ -16,6 +16,13 @@ use clap::Parser;
 /// Build a barcode correction index from a whitelist.
 #[derive(Parser, Debug)]
 #[command(next_line_help = true)]
+#[command(after_long_help = r#"Examples
+  opentools build-index -w whitelist.txt.gz -o barcode.index
+  opentools build-index -w whitelist.txt --preset correction.toml -o custom.index
+
+The first barcode sets the width. By default, a whitelist containing N
+creates an N-aware index. Set whitelist_n = "reject" under [correction]
+to fail on N. Rebuild older indexes before using correctbarcode or demux."#)]
 pub struct BuildIndexArgs {
     /// Built-in openst32bc (default), openst28bc, saved name or TOML file.
     /// See "opentools preset show openst32bc" for the layout.

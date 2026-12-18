@@ -6,7 +6,7 @@ use std::path::Path;
 // ------------------
 // 2. external crates
 // ------------------
-use ::parquet::data_type::ByteArray;
+
 use serde_json::{Value, json};
 
 // ------------------
@@ -26,7 +26,9 @@ use crate::{
     utils::error::ResultBox,
 };
 
+mod codec;
 mod coordinates;
+mod external;
 mod metadata;
 use coordinates::Counts;
 mod parquet;
@@ -99,10 +101,13 @@ impl Reference {
 
 impl Reference {
     fn export(&mut self, dest: &Path) -> ResultBox<()> {
-        let parts = self.extract_spots(dest)?;
+        let required = partition::scratch_bytes(&self.region, self.width)?;
+        let scratch = crate::utils::resources::scratch(dest, None, required, ".scratch-")?;
+        let parts = self.extract_spots(scratch.path())?;
         let mut writer = parquet::open(&dest.join("coordinates.parquet"))?;
         let mut collection = self.whitelist_n.map(|_| BarcodeCollection::default());
-        self.write_coordinates(parts, &mut writer, &mut collection)?;
+        self.write_coordinates(scratch.path(), parts, &mut writer, &mut collection)?;
+        scratch.close()?;
 
         let plan = collection
             .zip(self.whitelist_n)
@@ -124,6 +129,7 @@ impl Reference {
 
     fn write_coordinates(
         &mut self,
+        scratch: &Path,
         parts: partition::Buckets,
         file: &mut parquet::Writer,
         barcodes: &mut Option<BarcodeCollection>,
@@ -136,14 +142,29 @@ impl Reference {
             .values()
             .map(|tile| (tile.id, tile))
             .collect();
+        let budget = crate::io::external_sort::partition_budget();
+        let stride = codec::stride(self.width);
+        let max_rows = budget / (stride + size_of::<coordinates::Row>());
         for (bucket, part) in parts.into_iter().enumerate() {
-            let data = ByteArray::from(part.read()?);
-            if data.is_empty() {
+            if part.bytes() == 0 {
                 continue;
             }
-            let mut rows = coordinates::parse_spots(&data, self.width, &tiles)?;
-            self.group_barcodes(&mut rows, &mut counts, barcodes)?;
-            self.write_group(file, &rows)?;
+            if part.bytes() / stride > max_rows {
+                let group = external::SortedGroup::build(
+                    part,
+                    scratch,
+                    self.width,
+                    budget,
+                    &mut counts,
+                    barcodes,
+                )?;
+                group.write(file, &tiles, &self.calibration)?;
+            } else {
+                let data = part.read()?;
+                let mut rows = coordinates::parse_spots(&data, self.width, &tiles)?;
+                self.group_barcodes(&mut rows, &mut counts, barcodes)?;
+                self.write_group(file, &rows)?;
+            }
             self.reference_meta["groups"][bucket.to_string()] = json!(group_index);
             group_index += 1;
         }

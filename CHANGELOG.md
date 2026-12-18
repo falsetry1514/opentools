@@ -1,3 +1,26 @@
+# opentools 1.0.0-rc.2
+
+## Upgrading from rc.1
+
+Keep v4 chip directories and existing `barcode.index` files. Move each
+OTTILE02 `tiles.index` aside before running `opentools build-tile-index -I chip`.
+With the index absent, `tilesmatch` scans through Tabix. Use `--full` to
+bypass an existing index when searching the whole chip.
+
+## Changes
+
+- Pack temporary reference barcodes in base 5 to reduce scratch storage. The Parquet schema stays unchanged.
+
+- Share external sorting across chip, reference and tile-index construction. Oversized partitions keep stable tile/Y order and one Parquet row group per barcode bucket. The reference path may use additional temporary disk for spot IDs and barcode counts.
+
+- Adapt file use to the process limit and check scratch space before partitioning. Tile index sorting now defaults to an automatic budget capped at 8 GiB. Explicit `--memory` and `--temp-dir` still take precedence.
+- User presets can locate the home directory without HOME. The editor falls back to nano or vi.
+
+- Verify OTTILE03 block checksums on lookup and reject earlier tile indexes.
+- Skip all-N sample barcodes before sampling. Require a hit on every passing tile even at zero cutoff.
+- Check scanned tile counts and candidate barcode positions. Reject unused optional demux inputs.
+- Stage FASTQ, correction and tile report files before publication. Preserve explicit JSON output when progress is redirected.
+
 # opentools 1.0.0-rc.1
 
 Release candidate for the standalone Rust CLI. This release changes commands and file formats from 0.2.0. Keep existing references until the new outputs have been validated.

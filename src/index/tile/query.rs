@@ -1,11 +1,7 @@
 // ------------------
 // 1. std
 // ------------------
-use std::{
-    collections::HashSet,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
+use std::{collections::HashSet, fs::File, io::Read};
 
 // ------------------
 // 2. external crates
@@ -16,7 +12,7 @@ use rayon::prelude::*;
 // 3. inner crate
 // ------------------
 use super::{
-    Header, LEGACY, MAGIC, ResultBox,
+    Header, MAGIC, ResultBox,
     codec::Layout,
     directory::{Directory, Span},
     path, validate,
@@ -25,8 +21,8 @@ use crate::barcode::codec::digit;
 use crate::utils::progress;
 use crate::{
     barcode::membership::NMatcher,
-    chip::table::{ChipTable, Selection as TileSelection},
-    tilesmatch::{regions::Score, timed},
+    chip::table::{ChipTable, TileCounts},
+    utils::time::{timed, timing_enabled},
 };
 
 /// One bit per bin, independent of sample size. Enumerate only the bases
@@ -104,16 +100,13 @@ impl Selection {
     }
 }
 
-fn read_header(
-    file: &mut File,
-    table: &ChipTable,
-    requested: Option<&HashSet<String>>,
-) -> ResultBox<(Vec<Score>, Layout, Vec<bool>)> {
+fn read_header(file: &mut File, table: &ChipTable) -> ResultBox<(Vec<TileCounts>, Layout)> {
     validate(table)?;
     let prefix = crate::index::storage::read_prefix::<12>(file)?;
-    let legacy = &prefix[..8] == LEGACY;
-    if !legacy && &prefix[..8] != MAGIC {
-        return Err("unsupported tiles.index version".into());
+    if &prefix[..8] != MAGIC {
+        return Err(
+            "unsupported tiles.index version; rebuild with build-tile-index or use --full".into(),
+        );
     }
     let size = u32::from_le_bytes(prefix[8..].try_into()?) as usize;
     if size > 128 << 20 {
@@ -131,40 +124,29 @@ fn read_header(
         return Err("duplicate tile name in tiles.index".into());
     }
     let tiles = table.tiles_from_names(names, None)?;
-    let mut expected = Header::new(table, &tiles);
-    if legacy {
-        if expected.width > 32 || expected.tiles.len() > 4096 {
-            return Err("invalid legacy tiles.index shape".into());
-        }
-        expected.params = None;
-    }
+    let expected = Header::new(table, &tiles);
     if expected != header {
         return Err("tiles.index does not match chip.json".into());
     }
     let layout = Layout::new(header.width, header.params, table.info.n_spots);
-    let mut filter = TileSelection::new(requested);
-    let wanted: Vec<_> = tiles
-        .iter()
-        .map(|t| filter.take_aliases(&t.id, &t.tile_id.to_string()))
-        .collect();
-    filter.validate()?;
-    let scores = tiles
+    let counts = tiles
         .into_iter()
         .zip(header.tiles)
-        .map(|(tile, (_, n))| {
-            Ok(Score {
+        .map(|(tile, (_, reads))| {
+            Ok(TileCounts {
                 tile,
                 matched: 0,
-                total: n.try_into()?,
+                total: reads.try_into()?,
             })
         })
         .collect::<ResultBox<Vec<_>>>()?;
-    Ok((scores, layout, wanted))
+    Ok((counts, layout))
 }
 
 /// Accumulate once per worker, so single-range reads don't allocate
 /// or reduce one counter array per I/O operation.
 struct Batch<'a> {
+    payload: super::blocks::Payload,
     file: File,
     layout: Layout,
     matcher: &'a NMatcher,
@@ -193,12 +175,11 @@ impl Batch<'_> {
         let (Some(first), Some(last)) = (self.spans.first(), self.spans.last()) else {
             return Ok(());
         };
-        let base = first.offset;
-        let size = (last.end() - base) as usize;
-        self.buffer.resize(size, 0);
-        self.file.seek(SeekFrom::Start(base))?;
-        self.file.read_exact(&mut self.buffer)?;
-        self.bytes += size as u64;
+        let (base, bytes) =
+            self.payload
+                .read(&mut self.file, first.offset, last.end(), &mut self.buffer)?;
+        self.bytes += bytes;
+        let size = self.buffer.len();
         self.reads += 1;
         let buffer = &self.buffer;
         let layout = self.layout;
@@ -225,31 +206,31 @@ impl Batch<'_> {
     }
 }
 
-pub(crate) fn scores(
+pub(crate) fn lookup(
     table: &ChipTable,
     keys: &HashSet<String>,
     matcher: &NMatcher,
     threads: usize,
     quiet: bool,
     requested: Option<&HashSet<String>>,
-) -> ResultBox<Vec<Score>> {
+) -> ResultBox<Vec<TileCounts>> {
     let mut file = File::open(path(table))?;
-    let (mut scores, layout, wanted) =
-        timed("index_header", || read_header(&mut file, table, requested))?;
-    let magic = if layout.legacy { LEGACY } else { MAGIC };
+    let (mut counts, layout) = timed("index_header", || read_header(&mut file, table))?;
+    let wanted = ChipTable::selection_mask(&counts, requested)?;
     let selected = timed("index_bins", || Selection::new(keys, layout));
     let directory = timed("index_directory", || {
-        Directory::read(&mut file, layout, magic)
+        Directory::read(&mut file, layout, MAGIC)
     })?;
-    let threads = threads.min(scores.len());
+    let threads = threads.min(counts.len());
     let mut batch = Batch {
+        payload: directory.payload,
         file,
         layout,
         matcher,
         pool: rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()?,
-        counts: vec![vec![0; scores.len()]; threads],
+        counts: vec![vec![0; counts.len()]; threads],
         spans: Vec::new(),
         buffer: Vec::new(),
         bytes: 0,
@@ -268,21 +249,21 @@ pub(crate) fn scores(
         batch.flush()
     })?;
     bar.finish();
-    if std::env::var_os("OPENTOOLS_TILESMATCH_TIMING").is_some() {
+    if timing_enabled() {
         eprintln!(
             "index lookup: {bins} spans, {} reads, {} payload bytes",
             batch.reads, batch.bytes
         );
     }
-    for counts in batch.counts {
-        for (s, n) in scores.iter_mut().zip(counts) {
+    for partial in batch.counts {
+        for (s, n) in counts.iter_mut().zip(partial) {
             s.matched += n
         }
     }
-    if scores.iter().any(|s| s.matched > s.total) {
+    if counts.iter().any(|s| s.matched > s.total) {
         return Err("invalid tile hit count".into());
     }
-    Ok(scores
+    Ok(counts
         .into_iter()
         .zip(wanted)
         .filter_map(|(s, keep)| keep.then_some(s))

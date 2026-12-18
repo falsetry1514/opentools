@@ -1,4 +1,6 @@
-//! Shared Rust library for the standalone executable and the Python extension.
+//! Spatial barcode processing for the OpenTools CLI.
+//!
+//! See [`argparse`] for preset formats and position examples.
 //!
 //! # Command lifecycle
 //!
@@ -18,6 +20,8 @@
 //! - [`chip::header`] interprets spatial headers. Both ordered and partitioned
 //!   chip writers share SpotReader for header and sequence extraction.
 //! - [`chip::manifest`] describes the four-column v4 chip table.
+#![doc = "\n"]
+#![doc = include_str!("../docs/FORMATS.md")]
 
 // ------------------
 // 1. std
@@ -42,7 +46,6 @@ pub mod utils;
 
 pub mod chip;
 mod index;
-mod tile_index;
 mod tilesmatch;
 
 mod demux;
